@@ -3,8 +3,8 @@ import re
 import json
 import httpx
 from datetime import datetime, timezone, timedelta
-from fastapi import FastAPI, Request, Query
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi import FastAPI, Request, Query, UploadFile, File, Form
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, FileResponse
 
 app = FastAPI(title="AVISHA WhatsApp Bot & CRM")
 
@@ -15,12 +15,14 @@ VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_verify_2026")
 GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
 BROCHURE_PDF_URL = os.getenv("BROCHURE_PDF_URL", "")
 CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
+ADMIN_ALERT_PHONE = os.getenv("ADMIN_ALERT_PHONE", "")
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
 # In-memory user session & live chat store
 user_sessions = {}
-chat_threads = {}  # phone -> {"name": str, "phone": str, "bot_paused": bool, "last_time": str, "unread": int, "messages": []}
+chat_threads = {}
+message_counter = 0
 
 
 def now_ist_str():
@@ -32,15 +34,18 @@ def short_ist_time():
 
 
 def log_chat_message(phone: str, name: str, sender: str, text: str):
+    global message_counter
     clean = re.sub(r"\D", "", phone or "")
     if not clean:
         return
+    message_counter += 1
     if clean not in chat_threads:
         chat_threads[clean] = {
             "phone": clean,
             "name": name or "WhatsApp Lead",
             "bot_paused": False,
             "last_time": short_ist_time(),
+            "last_seq": message_counter,
             "unread": 0,
             "messages": [],
         }
@@ -48,10 +53,12 @@ def log_chat_message(phone: str, name: str, sender: str, text: str):
     if name and name != "WhatsApp Lead":
         thread["name"] = name
     thread["last_time"] = short_ist_time()
+    thread["last_seq"] = message_counter
     if sender == "customer":
         thread["unread"] = thread.get("unread", 0) + 1
     thread["messages"].append({
-        "sender": sender,  # "customer" | "bot" | "agent"
+        "seq": message_counter,
+        "sender": sender,
         "text": text,
         "time": now_ist_str(),
     })
@@ -100,8 +107,9 @@ MESSAGES = {
 # ---------------------------------------------------------
 # HELPER FUNCTIONS: WHATSAPP & GOOGLE SHEET SYNC
 # ---------------------------------------------------------
-async def send_whatsapp_text(to_phone: str, text: str, sender_role: str = "bot"):
-    log_chat_message(to_phone, "", sender_role, text)
+async def send_whatsapp_text(to_phone: str, text: str, sender_role: str = "bot", log_to_crm: bool = True):
+    if log_to_crm:
+        log_chat_message(to_phone, "", sender_role, text)
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return False
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
@@ -205,7 +213,7 @@ async def fetch_leads_from_sheet():
 
 
 # ---------------------------------------------------------
-# 1. HEALTH CHECK & PWA MANIFEST
+# 1. HEALTH CHECK, APP ICON & PWA MANIFEST
 # ---------------------------------------------------------
 @app.get("/")
 async def home():
@@ -218,21 +226,30 @@ async def home():
     }
 
 
+@app.get("/icon.png")
+async def serve_app_icon():
+    if os.path.exists("icon.png"):
+        return FileResponse("icon.png", media_type="image/png")
+    return JSONResponse(content={"error": "icon.png not uploaded yet"}, status_code=404)
+
+
 @app.get("/manifest.json")
 async def crm_manifest():
+    icon_src = "/icon.png" if os.path.exists("icon.png") else "https://cdn-icons-png.flaticon.com/512/3135/3135715.png"
     return JSONResponse(
         content={
-            "name": "AVISHA Sales CRM & WhatsApp",
-            "short_name": "AVISHA CRM",
+            "name": "Avisha CRM",
+            "short_name": "Avisha CRM",
             "start_url": "/crm",
             "display": "standalone",
-            "background_color": "#0f172a",
+            "background_color": "#ffffff",
             "theme_color": "#0f172a",
             "icons": [
                 {
-                    "src": "https://cdn-icons-png.flaticon.com/512/3135/3135715.png",
+                    "src": icon_src,
                     "sizes": "512x512",
                     "type": "image/png",
+                    "purpose": "any maskable",
                 }
             ],
         }
@@ -287,8 +304,21 @@ async def handle_whatsapp_message(request: Request):
 
                     log_chat_message(from_phone, profile_name, "customer", text_body)
 
-                    # If agent took over chat manually, pause automated bot replies
                     clean_ph = re.sub(r"\D", "", from_phone)
+                    admin_ph = re.sub(r"\D", "", ADMIN_ALERT_PHONE)
+                    if len(admin_ph) == 10:
+                        admin_ph = "91" + admin_ph
+
+                    if admin_ph and clean_ph != admin_ph:
+                        alert_msg = (
+                            f"🔔 *New Message on Avisha Bot!*\n"
+                            f"👤 *Name:* {profile_name}\n"
+                            f"📱 *Phone:* +{clean_ph}\n"
+                            f"💬 *Msg:* {text_body}\n\n"
+                            f"👉 Open CRM: https://avisha-whatsapp-bot.onrender.com/crm"
+                        )
+                        await send_whatsapp_text(admin_ph, alert_msg, sender_role="bot", log_to_crm=False)
+
                     if chat_threads.get(clean_ph, {}).get("bot_paused"):
                         continue
 
@@ -305,7 +335,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
     )
     lower_text = text.lower()
 
-    # Step A: Handle Language Selection Button
     if button_id in ["lang_en", "lang_mr", "lang_hi"] or lower_text in ["english", "मराठी", "marathi", "हिंदी", "hindi"]:
         if button_id == "lang_mr" or lower_text in ["मराठी", "marathi"]:
             lang = "mr"
@@ -333,7 +362,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
     lang = session.get("lang", "en")
     t = MESSAGES.get(lang, MESSAGES["en"])
 
-    # Step B: Check BHK selection -> Ask Budget Range (3 options)
     if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(
         k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]
     ):
@@ -372,7 +400,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         )
         return
 
-    # Step C: Check Budget selection -> Send Brochure & Ask Site Visit
     if button_id in ["bud_70_80", "bud_80_1cr", "bud_1cr_120"] or session.get("step") == "asked_budget":
         if button_id == "bud_70_80" or "70" in lower_text:
             budget = "70L - 80L"
@@ -413,7 +440,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         )
         return
 
-    # Step D: Check Brochure request
     if "brochure" in lower_text or "pdf" in lower_text or button_id == "get_brochure":
         await sync_lead_to_sheet(
             {
@@ -427,7 +453,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         await send_brochure(phone, lang)
         return
 
-    # Step E: Check Site Visit / Callback response
     if button_id in ["visit_weekend", "visit_tomorrow", "call_me"] or session.get("step") == "asked_visit":
         visit_note = text if text else "Requested Callback"
         is_visit = "visit" in button_id or any(
@@ -457,7 +482,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         )
         return
 
-    # Default First Welcome Message: Language Selection Buttons
     session["step"] = "asked_lang"
     session["name"] = name
     user_sessions[phone] = session
@@ -579,7 +603,6 @@ async def api_get_leads(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     leads = await fetch_leads_from_sheet()
-    # Seed chat threads with existing sheet leads so you can message anyone anytime
     for l in leads:
         ph = re.sub(r"\D", "", str(l.get("phone", "")))
         if ph and ph not in chat_threads:
@@ -588,9 +611,11 @@ async def api_get_leads(pwd: str = Query("")):
                 "name": l.get("name") or "Lead",
                 "bot_paused": False,
                 "last_time": str(l.get("date", ""))[:11],
+                "last_seq": 0,
                 "unread": 0,
                 "messages": [
                     {
+                        "seq": 0,
                         "sender": "bot",
                         "text": f"Lead synced ({l.get('requirement', '-')} | Budget: {l.get('budget', '-')}). Notes: {l.get('notes', '-')}",
                         "time": str(l.get("date", "")),
@@ -604,8 +629,23 @@ async def api_get_leads(pwd: str = Query("")):
 async def api_get_chats(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    threads = list(chat_threads.values())
-    return {"chats": threads}
+    sorted_threads = sorted(
+        chat_threads.values(),
+        key=lambda x: x.get("last_seq", 0),
+        reverse=True,
+    )
+    return {"chats": sorted_threads, "latest_seq": message_counter}
+
+
+@app.post("/api/chats/mark_read")
+async def api_mark_chat_read(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = re.sub(r"\D", "", body.get("phone", ""))
+    if phone in chat_threads:
+        chat_threads[phone]["unread"] = 0
+    return {"status": "ok"}
 
 
 @app.post("/api/chats/send")
@@ -623,14 +663,76 @@ async def api_send_chat(request: Request):
     if not phone or not message:
         return JSONResponse(content={"error": "Missing phone or message"}, status_code=400)
 
-    if phone not in chat_threads:
-        log_chat_message(phone, name, "agent", message)
-    else:
+    if phone in chat_threads:
         chat_threads[phone]["bot_paused"] = True
         chat_threads[phone]["unread"] = 0
 
     ok = await send_whatsapp_text(phone, message, sender_role="agent")
     return {"status": "sent" if ok else "logged", "thread": chat_threads.get(phone)}
+
+
+@app.post("/api/chats/send_media")
+async def api_send_chat_media(
+    pwd: str = Form(""),
+    phone: str = Form(""),
+    name: str = Form("Lead"),
+    caption: str = Form(""),
+    file: UploadFile = File(...),
+):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+
+    clean_phone = re.sub(r"\D", "", phone)
+    if len(clean_phone) == 10:
+        clean_phone = "91" + clean_phone
+
+    if not clean_phone or not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+        return JSONResponse(content={"error": "Missing config or phone"}, status_code=400)
+
+    file_bytes = await file.read()
+    mime_type = file.content_type or "application/octet-stream"
+    filename = file.filename or "attachment"
+    is_image = mime_type.startswith("image/")
+
+    upload_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
+    headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
+    files = {"file": (filename, file_bytes, mime_type)}
+    data_form = {"messaging_product": "whatsapp"}
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        up_resp = await client.post(upload_url, headers=headers, data=data_form, files=files)
+        if up_resp.status_code >= 400:
+            return JSONResponse(content={"error": "Media upload failed", "details": up_resp.text}, status_code=400)
+        media_id = up_resp.json().get("id")
+
+        msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+        if is_image:
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": clean_phone,
+                "type": "image",
+                "image": {"id": media_id, "caption": caption},
+            }
+        else:
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": clean_phone,
+                "type": "document",
+                "document": {"id": media_id, "filename": filename, "caption": caption},
+            }
+        send_resp = await client.post(
+            msg_url,
+            headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"},
+            json=payload,
+        )
+
+    if clean_phone in chat_threads:
+        chat_threads[clean_phone]["bot_paused"] = True
+        chat_threads[clean_phone]["unread"] = 0
+
+    label = f"📎 Sent file: {filename}" + (f"\n{caption}" if caption else "")
+    log_chat_message(clean_phone, name, "agent", label)
+    return {"status": "sent" if send_resp.status_code < 400 else "error"}
 
 
 @app.post("/api/chats/toggle_bot")
@@ -699,22 +801,39 @@ async def crm_dashboard():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AVISHA CRM | Sales & Live WhatsApp</title>
+  <title>Avisha CRM | Sales & Live WhatsApp</title>
   <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="apple-touch-icon" href="/icon.png" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="AVISHA CRM" />
+  <meta name="apple-mobile-web-app-title" content="Avisha CRM" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body class="bg-slate-100 text-slate-800 font-sans">
 
+  <!-- Incoming Message Toast Banner -->
+  <div id="toastBanner" onclick="openToastChat()" class="hidden fixed top-4 right-4 left-4 sm:left-auto sm:w-96 bg-emerald-900 text-white p-3.5 rounded-2xl shadow-2xl border-2 border-emerald-400 z-50 cursor-pointer flex items-center justify-between gap-3">
+    <div>
+      <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-300">🔔 New WhatsApp Message</p>
+      <p id="toastTitle" class="font-bold text-sm">Customer</p>
+      <p id="toastBody" class="text-xs text-emerald-100 truncate max-w-[240px]">Message text</p>
+    </div>
+    <span class="bg-emerald-500 text-slate-950 font-bold text-xs px-2.5 py-1.5 rounded-xl">Reply</span>
+  </div>
+
   <!-- Login Screen -->
   <div id="loginBox" class="min-h-screen flex items-center justify-center p-4">
     <div class="bg-white p-6 rounded-2xl shadow-lg w-full max-w-sm">
-      <h1 class="text-2xl font-bold text-slate-900">AVISHA CRM</h1>
-      <p class="text-sm text-slate-500 mb-4">WER1 Group — Sales & WhatsApp App</p>
+      <div class="flex items-center gap-3 mb-3">
+        <img src="/icon.png" onerror="this.style.display='none'" class="w-12 h-12 rounded-xl object-contain border border-slate-200" />
+        <div>
+          <h1 class="text-2xl font-bold text-slate-900">Avisha CRM</h1>
+          <p class="text-xs text-slate-500">WER1 Group — Sales & WhatsApp</p>
+        </div>
+      </div>
       <input id="pwdInput" type="password" placeholder="Enter CRM Password"
         class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-amber-500" />
       <button onclick="login()" class="w-full bg-slate-900 text-white font-semibold py-2 rounded-lg hover:bg-slate-800">
@@ -728,16 +847,22 @@ async def crm_dashboard():
   <div id="crmApp" class="hidden max-w-6xl mx-auto p-3 sm:p-4 pb-20">
     <!-- Top Header -->
     <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-4 rounded-2xl shadow-md mb-4">
-      <div>
-        <h1 class="text-lg sm:text-xl font-bold tracking-wide">AVISHA — Sales CRM & WhatsApp</h1>
-        <p class="text-[11px] text-slate-300">IST Live Synced • Google Sheets, Meta Ads & Bot</p>
+      <div class="flex items-center gap-3">
+        <img src="/icon.png" onerror="this.style.display='none'" class="w-10 h-10 rounded-xl bg-white p-0.5 object-contain" />
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-wide">Avisha CRM</h1>
+          <p class="text-[11px] text-slate-300">IST Live Synced • Google Sheets, Meta Ads & Bot</p>
+        </div>
       </div>
       <div class="flex flex-wrap gap-2">
         <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs sm:text-sm px-3 py-2 rounded-xl">
           📊 Leads & Graphs
         </button>
         <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-emerald-500">
-          💬 Live WhatsApp Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
+          💬 Live Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
+        </button>
+        <button id="notifBtn" onclick="enableNotifications()" class="bg-indigo-600 text-white font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-indigo-500">
+          🔔 Alerts
         </button>
         <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-400">
           + Add Lead
@@ -750,7 +875,6 @@ async def crm_dashboard():
 
     <!-- VIEW 1: LEADS & GRAPHS -->
     <div id="leadsView">
-      <!-- Stats Cards -->
       <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
         <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
           <p class="text-xs text-slate-500">Total Leads</p>
@@ -774,7 +898,6 @@ async def crm_dashboard():
         </div>
       </div>
 
-      <!-- Round Donut Charts Section -->
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
         <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Lead Temperature (Hot / Warm / Cold)</h3>
@@ -790,7 +913,6 @@ async def crm_dashboard():
         </div>
       </div>
 
-      <!-- Filters -->
       <div class="bg-white p-3.5 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2">
         <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..."
           class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
@@ -823,13 +945,11 @@ async def crm_dashboard():
         </select>
       </div>
 
-      <!-- Leads Container -->
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
     </div>
 
-    <!-- VIEW 2: LIVE WHATSAPP CHAT INBOX -->
+    <!-- VIEW 2: LIVE WHATSAPP CHAT INBOX WITH FILE ATTACHMENT -->
     <div id="chatView" class="hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
-      <!-- Left: Chat Contact List -->
       <div class="border-r border-slate-200 flex flex-col bg-slate-50">
         <div class="p-3 bg-emerald-800 text-white font-semibold text-sm flex justify-between items-center">
           <span>WhatsApp Conversations</span>
@@ -838,7 +958,6 @@ async def crm_dashboard():
         <div id="chatContacts" class="divide-y divide-slate-200 overflow-y-auto max-h-[65vh]"></div>
       </div>
 
-      <!-- Right: WhatsApp Message Window -->
       <div class="md:col-span-2 flex flex-col bg-[#efeae2]">
         <div id="chatHeader" class="p-3 bg-emerald-900 text-white flex justify-between items-center">
           <div>
@@ -854,11 +973,15 @@ async def crm_dashboard():
           <p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा किंवा लीड कार्डवरील 'In-App Chat' बटण दाबा.</p>
         </div>
 
-        <div class="p-2.5 bg-slate-100 border-t border-slate-300 flex gap-2">
+        <div class="p-2.5 bg-slate-100 border-t border-slate-300 flex items-center gap-2">
+          <label class="cursor-pointer bg-slate-200 hover:bg-slate-300 text-slate-800 px-3 py-2 rounded-full text-base font-bold flex items-center justify-center" title="Attach PDF, Cost Sheet, or Photo">
+            📎
+            <input id="chatFileInput" type="file" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx" class="hidden" onchange="sendChatMedia(this)" />
+          </label>
           <input id="chatReplyInput" onkeydown="if(event.key==='Enter') sendChatReply()" type="text"
-            placeholder="Type a WhatsApp reply..."
+            placeholder="Type message or caption before attaching..."
             class="flex-1 rounded-full border border-slate-300 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600" />
-          <button onclick="sendChatReply()" class="bg-emerald-600 text-white font-semibold text-sm px-5 py-2 rounded-full hover:bg-emerald-700">
+          <button onclick="sendChatReply()" class="bg-emerald-600 text-white font-semibold text-sm px-4 py-2 rounded-full hover:bg-emerald-700">
             Send ➤
           </button>
         </div>
@@ -915,9 +1038,65 @@ async def crm_dashboard():
   let allLeads = [];
   let allChats = [];
   let activeChatPhone = "";
+  let lastKnownSeq = null;
+  let toastPhone = "";
+  let toastName = "";
   let charts = {};
 
   if (crmPwd) verifyAndStart(crmPwd);
+
+  function playAlertBeep() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.25, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.35);
+    } catch (e) {}
+  }
+
+  function enableNotifications() {
+    playAlertBeep();
+    if ("Notification" in window) {
+      Notification.requestPermission().then(perm => {
+        const btn = document.getElementById("notifBtn");
+        if (perm === "granted") {
+          btn.innerText = "🔔 Alerts ON";
+          btn.classList.replace("bg-indigo-600", "bg-emerald-700");
+        }
+      });
+    }
+  }
+
+  function triggerIncomingAlert(chatObj, msgText) {
+    playAlertBeep();
+    toastPhone = chatObj.phone;
+    toastName = chatObj.name || chatObj.phone;
+    document.getElementById("toastTitle").innerText = `${toastName} (+${toastPhone})`;
+    document.getElementById("toastBody").innerText = msgText;
+    const banner = document.getElementById("toastBanner");
+    banner.classList.remove("hidden");
+    setTimeout(() => banner.classList.add("hidden"), 8000);
+
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification(`New WhatsApp: ${toastName}`, {
+        body: msgText,
+        icon: "/icon.png"
+      });
+    }
+  }
+
+  function openToastChat() {
+    document.getElementById("toastBanner").classList.add("hidden");
+    if (toastPhone) openLeadChat(toastPhone, toastName);
+  }
 
   function login() {
     verifyAndStart(document.getElementById("pwdInput").value.trim());
@@ -962,12 +1141,17 @@ async def crm_dashboard():
       localStorage.setItem("avisha_crm_pwd", pwd);
       document.getElementById("loginBox").classList.add("hidden");
       document.getElementById("crmApp").classList.remove("hidden");
+      if ("Notification" in window && Notification.permission === "granted") {
+        const btn = document.getElementById("notifBtn");
+        btn.innerText = "🔔 Alerts ON";
+        btn.classList.replace("bg-indigo-600", "bg-emerald-700");
+      }
       const data = await res.json();
       allLeads = (data.leads || []).map(normalizeLead);
       updateStatsAndCharts();
       renderLeads();
       loadChats();
-      setInterval(loadChats, 10000);
+      setInterval(loadChats, 5000);
     } else {
       document.getElementById("loginErr").classList.remove("hidden");
     }
@@ -1012,6 +1196,17 @@ async def crm_dashboard():
     if (res.status !== 200) return;
     const data = await res.json();
     allChats = data.chats || [];
+    const serverSeq = data.latest_seq || 0;
+
+    if (lastKnownSeq !== null && serverSeq > lastKnownSeq && allChats.length > 0) {
+      const newest = allChats[0];
+      const lastMsgObj = (newest.messages || [])[newest.messages.length - 1];
+      if (lastMsgObj && lastMsgObj.sender === "customer") {
+        triggerIncomingAlert(newest, lastMsgObj.text);
+        loadLeads();
+      }
+    }
+    lastKnownSeq = serverSeq;
 
     const totalUnread = allChats.reduce((acc, c) => acc + (c.unread || 0), 0);
     const badge = document.getElementById("unreadBadge");
@@ -1037,11 +1232,14 @@ async def crm_dashboard():
     box.innerHTML = allChats.map(c => {
       const lastMsg = (c.messages && c.messages.length) ? c.messages[c.messages.length - 1].text : "";
       const activeCls = c.phone === activeChatPhone ? "bg-emerald-50" : "bg-white hover:bg-slate-50";
+      const unreadPill = (c.unread && c.unread > 0)
+        ? `<span class="bg-emerald-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">NEW (${c.unread})</span>`
+        : `<span class="text-[10px] text-slate-400">${c.last_time || ""}</span>`;
       return `
         <div onclick="selectChatThread('${c.phone}', '${(c.name || "").replace(/'/g, "")}')" class="p-3 cursor-pointer ${activeCls}">
-          <div class="flex justify-between items-center">
+          <div class="flex justify-between items-center gap-1">
             <p class="font-bold text-sm text-slate-900 truncate">${c.name || c.phone}</p>
-            <span class="text-[10px] text-slate-400">${c.last_time || ""}</span>
+            ${unreadPill}
           </div>
           <p class="text-[11px] text-slate-500">+${c.phone}</p>
           <p class="text-xs text-slate-600 truncate mt-0.5">${lastMsg}</p>
@@ -1050,13 +1248,23 @@ async def crm_dashboard():
     }).join("");
   }
 
-  function selectChatThread(phone, name) {
+  async function selectChatThread(phone, name) {
     activeChatPhone = phone;
     document.getElementById("activeChatName").innerText = name || phone;
     document.getElementById("activeChatPhone").innerText = "+" + phone;
     document.getElementById("botToggleBtn").classList.remove("hidden");
+
+    const thread = allChats.find(c => c.phone === phone);
+    if (thread) thread.unread = 0;
+
     renderChatContacts();
     renderActiveChatMessages();
+
+    await fetch("/api/chats/mark_read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone: phone })
+    });
   }
 
   function renderActiveChatMessages() {
@@ -1065,7 +1273,7 @@ async def crm_dashboard():
     const toggleBtn = document.getElementById("botToggleBtn");
 
     if (!thread) {
-      msgBox.innerHTML = `<p class="text-center text-xs text-slate-500 mt-6">Start typing below to send a WhatsApp message to +${activeChatPhone}.</p>`;
+      msgBox.innerHTML = `<p class="text-center text-xs text-slate-500 mt-6">Start typing or attach a PDF/Photo below to send to +${activeChatPhone}.</p>`;
       return;
     }
 
@@ -1112,6 +1320,43 @@ async def crm_dashboard():
     });
     if (res.status === 200) {
       await loadChats();
+    }
+  }
+
+  async function sendChatMedia(input) {
+    if (!activeChatPhone) {
+      input.value = "";
+      return alert("Select a customer first");
+    }
+    const file = input.files[0];
+    if (!file) return;
+
+    const inp = document.getElementById("chatReplyInput");
+    const caption = inp.value.trim();
+    inp.value = "Uploading & sending file...";
+    inp.disabled = true;
+
+    const formData = new FormData();
+    formData.append("pwd", crmPwd);
+    formData.append("phone", activeChatPhone);
+    formData.append("name", document.getElementById("activeChatName").innerText);
+    formData.append("caption", caption);
+    formData.append("file", file);
+
+    try {
+      const res = await fetch("/api/chats/send_media", {
+        method: "POST",
+        body: formData
+      });
+      if (res.status === 200) {
+        await loadChats();
+      } else {
+        alert("File upload failed. Check file size (<15MB).");
+      }
+    } finally {
+      inp.value = "";
+      inp.disabled = false;
+      input.value = "";
     }
   }
 
