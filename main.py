@@ -188,19 +188,13 @@ async def handle_message(msg: dict, profile_name: str) -> None:
             )
             await send_text(
                 sender,
-                f"✅ *Site Visit Confirmed!*
-"
-                f"• Project: *AVISHA – WER1 Group (Chinchwad)*
-"
-                f"• Configuration: *{state.get('req', 'Residence')}*
-"
-                f"• Preferred Slot: *{text}*
-"
-                f"• Location Pin: https://maps.app.goo.gl/Q247Rur1a5rikeUA6
-
-"
-                f"Amche sales executive (7350004455 / 8975462525) tumhala lavkarach call kartil. Ajun kahi prashna asel tar ithe vichara!"
-            )
+     f"✅ *Site Visit Confirmed!*\n\n"
+     f"• *Project:* AVISHA – WER1 Group (Chinchwad)\n"
+     f"• *Configuration:* {state.get('req', 'Residence')}\n"
+     f"• *Preferred Slot:* {text}\n"
+     f"• *Location PIN:* https://maps.app.goo.gl/CU247RJP19PVSxeN8\n\n"
+     f"Aamche sales executive (7838804455 / 9373962525) tumhala lavkarach call kartil. Ajun kahi prashna asel tar nakki vichara!"
+ )      
         else:
             reply, needs_handoff = await ask_gemini_smart(sender, text)
             if needs_handoff:
