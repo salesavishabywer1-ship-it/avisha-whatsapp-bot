@@ -226,16 +226,28 @@ async def home():
     }
 
 
+@app.get("/icon.jpeg")
 @app.get("/icon.png")
 async def serve_app_icon():
+    if os.path.exists("icon.jpeg"):
+        return FileResponse("icon.jpeg", media_type="image/jpeg")
     if os.path.exists("icon.png"):
         return FileResponse("icon.png", media_type="image/png")
-    return JSONResponse(content={"error": "icon.png not uploaded yet"}, status_code=404)
+    return JSONResponse(content={"error": "icon not found"}, status_code=404)
 
 
 @app.get("/manifest.json")
 async def crm_manifest():
-    icon_src = "/icon.png" if os.path.exists("icon.png") else "https://cdn-icons-png.flaticon.com/512/3135/3135715.png"
+    if os.path.exists("icon.jpeg"):
+        icon_src = "/icon.jpeg"
+        icon_type = "image/jpeg"
+    elif os.path.exists("icon.png"):
+        icon_src = "/icon.png"
+        icon_type = "image/png"
+    else:
+        icon_src = "https://cdn-icons-png.flaticon.com/512/3135/3135715.png"
+        icon_type = "image/png"
+
     return JSONResponse(
         content={
             "name": "Avisha CRM",
@@ -248,7 +260,7 @@ async def crm_manifest():
                 {
                     "src": icon_src,
                     "sizes": "512x512",
-                    "type": "image/png",
+                    "type": icon_type,
                     "purpose": "any maskable",
                 }
             ],
@@ -803,8 +815,8 @@ async def crm_dashboard():
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Avisha CRM | Sales & Live WhatsApp</title>
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" type="image/png" href="/icon.png" />
-  <link rel="apple-touch-icon" href="/icon.png" />
+  <link rel="icon" type="image/jpeg" href="/icon.jpeg" />
+  <link rel="apple-touch-icon" href="/icon.jpeg" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -828,7 +840,7 @@ async def crm_dashboard():
   <div id="loginBox" class="min-h-screen flex items-center justify-center p-4">
     <div class="bg-white p-6 rounded-2xl shadow-lg w-full max-w-sm">
       <div class="flex items-center gap-3 mb-3">
-        <img src="/icon.png" onerror="this.style.display='none'" class="w-12 h-12 rounded-xl object-contain border border-slate-200" />
+        <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-12 h-12 rounded-xl object-contain border border-slate-200" />
         <div>
           <h1 class="text-2xl font-bold text-slate-900">Avisha CRM</h1>
           <p class="text-xs text-slate-500">WER1 Group — Sales & WhatsApp</p>
@@ -848,7 +860,7 @@ async def crm_dashboard():
     <!-- Top Header -->
     <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-4 rounded-2xl shadow-md mb-4">
       <div class="flex items-center gap-3">
-        <img src="/icon.png" onerror="this.style.display='none'" class="w-10 h-10 rounded-xl bg-white p-0.5 object-contain" />
+        <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-xl bg-white p-0.5 object-contain" />
         <div>
           <h1 class="text-lg sm:text-xl font-bold tracking-wide">Avisha CRM</h1>
           <p class="text-[11px] text-slate-300">IST Live Synced • Google Sheets, Meta Ads & Bot</p>
@@ -1088,7 +1100,7 @@ async def crm_dashboard():
     if ("Notification" in window && Notification.permission === "granted") {
       new Notification(`New WhatsApp: ${toastName}`, {
         body: msgText,
-        icon: "/icon.png"
+        icon: "/icon.jpeg"
       });
     }
   }
