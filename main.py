@@ -14,7 +14,7 @@ PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_verify_2026")
 GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
 BROCHURE_PDF_URL = os.getenv("BROCHURE_PDF_URL", "")
-CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha2026")
+CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
 
 # In-memory user session store
 user_sessions = {}
@@ -23,7 +23,8 @@ user_sessions = {}
 MESSAGES = {
     "en": {
         "ask_bhk": "Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nWhich flat configuration are you looking for? Please select an option below:",
-        "brochure_sent": "Thank you, *{name}*! 🙏\nYour inquiry for *{req}* has been noted, and we have sent the *AVISHA* E-Brochure above.\n\nWhen would you like to schedule a Site Visit?",
+        "ask_budget": "Great choice (*{req}*), *{name}*! 👍\n\nWhat is your preferred budget range? Please select below:",
+        "brochure_sent": "Thank you, *{name}*! 🙏\nYour inquiry for *{req}* (Budget: *{budget}*) has been noted, and we have sent the *AVISHA* E-Brochure above.\n\nWhen would you like to schedule a Site Visit?",
         "btn_weekend": "This Weekend",
         "btn_tomorrow": "Tomorrow",
         "btn_call": "Call Me",
@@ -33,7 +34,8 @@ MESSAGES = {
     },
     "mr": {
         "ask_bhk": "नमस्कार *{name}*! 🙏\n*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे.\n\nआपण कोणत्या फ्लॅट कॉन्फिगरेशनसाठी पाहत आहात? खालीलपैकी एक पर्याय निवडा:",
-        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपली *{req}* ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) कधी करायला आवडेल?",
+        "ask_budget": "उत्तम निवड (*{req}*), *{name}*! 👍\n\nआपले बजेट रेंज काय आहे? खालीलपैकी एक पर्याय निवडा:",
+        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपली *{req}* (बजेट: *{budget}*) ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) कधी करायला आवडेल?",
         "btn_weekend": "या वीकेंडला",
         "btn_tomorrow": "उद्या",
         "btn_call": "कॉल करा",
@@ -43,7 +45,8 @@ MESSAGES = {
     },
     "hi": {
         "ask_bhk": "नमस्ते *{name}*! 🙏\n*AVISHA by WER1 Group* में आपका स्वागत है।\n\nआप किस फ्लैट कॉन्फ़िगरेशन की तलाश में हैं? कृपया नीचे दिए गए विकल्पों में से चुनें:",
-        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपकी *{req}* की जानकारी दर्ज कर ली गई है और ऊपर *AVISHA* का E-Brochure भेज दिया गया है।\n\nआप साइट विज़िट (Site Visit) कब करना चाहेंगे?",
+        "ask_budget": "बढ़िया विकल्प (*{req}*), *{name}*! 👍\n\nआपका पसंदीदा बजट रेंज क्या है? कृपया नीचे चुनें:",
+        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपकी *{req}* (बजेट: *{budget}*) की जानकारी दर्ज कर ली गई है और ऊपर *AVISHA* का E-Brochure भेज दिया गया है।\n\nआप साइट विज़िट (Site Visit) कब करना चाहेंगे?",
         "btn_weekend": "इस वीकेंड",
         "btn_tomorrow": "कल (Tomorrow)",
         "btn_call": "कॉल करें",
@@ -222,7 +225,9 @@ async def handle_whatsapp_message(request: Request):
 
 
 async def process_bot_conversation(phone: str, name: str, text: str, button_id: str):
-    session = user_sessions.get(phone, {"step": "start", "name": name, "req": "-", "lang": "en"})
+    session = user_sessions.get(
+        phone, {"step": "start", "name": name, "req": "-", "budget": "-", "lang": "en"}
+    )
     lower_text = text.lower()
 
     # Step A: Handle Language Selection Button
@@ -253,7 +258,7 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
     lang = session.get("lang", "en")
     t = MESSAGES.get(lang, MESSAGES["en"])
 
-    # Step B: Check BHK selection
+    # Step B: Check BHK selection -> Ask Budget Range (3 options)
     if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(
         k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]
     ):
@@ -265,7 +270,7 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
             req = "2 BHK"
 
         session["req"] = req
-        session["step"] = "asked_visit"
+        session["step"] = "asked_budget"
         user_sessions[phone] = session
 
         await sync_lead_to_sheet(
@@ -274,16 +279,57 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
                 "name": session["name"],
                 "phone": phone,
                 "requirement": req,
-                "source": "WhatsApp Bot",
+                "campaign": "WhatsApp Bot",
                 "lead_status": "New Lead",
-                "notes": f"Language: {lang.upper()}",
+                "temperature": "Warm",
+                "notes": f"Selected {req} ({lang.upper()})",
+            }
+        )
+
+        await send_whatsapp_buttons(
+            phone,
+            t["ask_budget"].format(name=session["name"], req=req),
+            [
+                {"id": "bud_70_80", "title": "70L - 80L"},
+                {"id": "bud_80_1cr", "title": "80L - 1 Cr"},
+                {"id": "bud_1cr_120", "title": "1 Cr - 1.20 Cr"},
+            ],
+        )
+        return
+
+    # Step C: Check Budget selection -> Send Brochure & Ask Site Visit
+    if button_id in ["bud_70_80", "bud_80_1cr", "bud_1cr_120"] or session.get("step") == "asked_budget":
+        if button_id == "bud_70_80" or "70" in lower_text:
+            budget = "70L - 80L"
+        elif button_id == "bud_80_1cr" or "80" in lower_text:
+            budget = "80L - 1 Cr"
+        elif button_id == "bud_1cr_120" or "1.20" in lower_text or "1 cr" in lower_text:
+            budget = "1 Cr - 1.20 Cr"
+        else:
+            budget = text if text else "70L - 80L"
+
+        session["budget"] = budget
+        session["step"] = "asked_visit"
+        user_sessions[phone] = session
+
+        await sync_lead_to_sheet(
+            {
+                "action": "upsert",
+                "name": session["name"],
+                "phone": phone,
+                "requirement": session.get("req", "-"),
+                "budget": budget,
+                "campaign": "WhatsApp Bot",
+                "lead_status": "New Lead",
+                "temperature": "Hot",
+                "notes": f"Config: {session.get('req', '-')} | Budget: {budget} ({lang.upper()})",
             }
         )
 
         await send_brochure(phone, lang)
         await send_whatsapp_buttons(
             phone,
-            t["brochure_sent"].format(name=session["name"], req=req),
+            t["brochure_sent"].format(name=session["name"], req=session.get("req", "-"), budget=budget),
             [
                 {"id": "visit_weekend", "title": t["btn_weekend"]},
                 {"id": "visit_tomorrow", "title": t["btn_tomorrow"]},
@@ -292,24 +338,26 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         )
         return
 
-    # Step C: Check Brochure request
+    # Step D: Check Brochure request
     if "brochure" in lower_text or "pdf" in lower_text or button_id == "get_brochure":
         await sync_lead_to_sheet(
             {
                 "action": "upsert",
                 "name": session["name"],
                 "phone": phone,
-                "source": "WhatsApp Bot",
+                "campaign": "WhatsApp Bot",
                 "notes": f"Requested Brochure ({lang.upper()})",
             }
         )
         await send_brochure(phone, lang)
         return
 
-    # Step D: Check Site Visit / Callback response
+    # Step E: Check Site Visit / Callback response
     if button_id in ["visit_weekend", "visit_tomorrow", "call_me"] or session.get("step") == "asked_visit":
         visit_note = text if text else "Requested Callback"
-        is_visit = "visit" in button_id or any(k in lower_text for k in ["उद्या", "वीकेंड", "tomorrow", "weekend", "कल", "वीकेंड"])
+        is_visit = "visit" in button_id or any(
+            k in lower_text for k in ["उद्या", "वीकेंड", "tomorrow", "weekend", "कल", "वीकेंड"]
+        )
         status = "Site Visit Scheduled" if is_visit else "Contacted"
 
         await sync_lead_to_sheet(
@@ -318,9 +366,11 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
                 "name": session["name"],
                 "phone": phone,
                 "requirement": session.get("req", "-"),
+                "budget": session.get("budget", "-"),
                 "visit_date": visit_note,
                 "lead_status": status,
-                "notes": f"Customer reply ({lang.upper()}): {visit_note}",
+                "temperature": "Hot",
+                "notes": f"Budget: {session.get('budget', '-')} | Reply ({lang.upper()}): {visit_note}",
             }
         )
         session["step"] = "completed"
@@ -342,8 +392,9 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
             "action": "upsert",
             "name": name,
             "phone": phone,
-            "source": "WhatsApp Bot",
+            "campaign": "WhatsApp Bot",
             "lead_status": "New Lead",
+            "temperature": "Warm",
         }
     )
 
@@ -406,6 +457,7 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
     lead_name = "Meta Ad Lead"
     lead_phone = ""
     lead_req = "-"
+    lead_budget = "-"
 
     for item in field_data:
         fname = item.get("name", "").lower()
@@ -416,6 +468,8 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
             lead_phone = re.sub(r"\D", "", fval)
         elif "bhk" in fname or "flat" in fname or "configuration" in fname or "requirement" in fname:
             lead_req = fval
+        elif "budget" in fname or "price" in fname:
+            lead_budget = fval
 
     if len(lead_phone) == 10:
         lead_phone = "91" + lead_phone
@@ -426,8 +480,10 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
             "name": lead_name,
             "phone": lead_phone,
             "requirement": lead_req,
-            "source": "Meta Lead Ad",
+            "budget": lead_budget,
+            "campaign": "Meta Lead Ad",
             "lead_status": "New Lead",
+            "temperature": "Warm",
             "notes": f"Lead ID: {leadgen_id}",
         }
     )
@@ -461,7 +517,9 @@ async def api_update_lead(request: Request):
         {
             "action": "update_status",
             "row": body.get("row"),
-            "status": body.get("status"),
+            "lead_status": body.get("status"),
+            "temperature": body.get("temperature"),
+            "budget": body.get("budget"),
             "visit_date": body.get("visit_date"),
             "notes": body.get("notes"),
         }
@@ -485,9 +543,11 @@ async def api_add_lead(request: Request):
             "name": body.get("name", "Walk-in / Call Lead"),
             "phone": phone,
             "requirement": body.get("requirement", "-"),
-            "source": body.get("source", "Manual CRM"),
+            "budget": body.get("budget", "-"),
+            "campaign": body.get("source", "Manual CRM"),
             "visit_date": body.get("visit_date", "-"),
             "lead_status": body.get("status", "New Lead"),
+            "temperature": body.get("temperature", "Warm"),
             "notes": body.get("notes", ""),
         }
     )
@@ -501,8 +561,9 @@ async def crm_dashboard():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AVISHA CRM | Sales & Leads</title>
+  <title>AVISHA CRM | Sales & Analytics</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body class="bg-slate-100 text-slate-800 font-sans">
 
@@ -523,46 +584,78 @@ async def crm_dashboard():
   <!-- Main CRM Dashboard -->
   <div id="crmApp" class="hidden max-w-6xl mx-auto p-4 pb-20">
     <!-- Top Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white p-4 rounded-2xl shadow mb-4">
+    <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-5 rounded-2xl shadow-md mb-5">
       <div>
-        <h1 class="text-xl font-bold tracking-wide">AVISHA — Sales CRM</h1>
-        <p class="text-xs text-slate-300">Live Synced with Google Sheets & WhatsApp Bot</p>
+        <h1 class="text-xl font-bold tracking-wide">AVISHA — Sales CRM & Analytics</h1>
+        <p class="text-xs text-slate-300">Live Synced with Google Sheets, Meta Ads & WhatsApp Bot</p>
       </div>
       <div class="flex gap-2">
-        <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-sm px-3 py-2 rounded-lg hover:bg-amber-400">
+        <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-sm px-3.5 py-2 rounded-xl hover:bg-amber-400 shadow-sm">
           + Add Lead
         </button>
-        <button onclick="loadLeads()" class="bg-slate-700 text-white text-sm px-3 py-2 rounded-lg hover:bg-slate-600">
+        <button onclick="loadLeads()" class="bg-slate-700 text-white text-sm px-3.5 py-2 rounded-xl hover:bg-slate-600">
           Refresh
         </button>
       </div>
     </div>
 
     <!-- Stats Cards -->
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
-      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-slate-800">
+    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-5">
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
         <p class="text-xs text-slate-500">Total Leads</p>
         <p id="statTotal" class="text-2xl font-bold">0</p>
       </div>
-      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-blue-500">
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
+        <p class="text-xs text-slate-500">🔥 Hot Leads</p>
+        <p id="statHot" class="text-2xl font-bold text-rose-600">0</p>
+      </div>
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-blue-500">
         <p class="text-xs text-slate-500">New Leads</p>
         <p id="statNew" class="text-2xl font-bold text-blue-600">0</p>
       </div>
-      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-amber-500">
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
         <p class="text-xs text-slate-500">Site Visits</p>
         <p id="statVisits" class="text-2xl font-bold text-amber-600">0</p>
       </div>
-      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-emerald-500">
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1">
         <p class="text-xs text-slate-500">Booked</p>
         <p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p>
       </div>
     </div>
 
+    <!-- Round Donut Charts Section -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Lead Temperature (Hot / Warm / Cold)</h3>
+        <div class="w-44 h-44">
+          <canvas id="tempChart"></canvas>
+        </div>
+      </div>
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Configuration Demand (BHK)</h3>
+        <div class="w-44 h-44">
+          <canvas id="bhkChart"></canvas>
+        </div>
+      </div>
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Budget Distribution</h3>
+        <div class="w-44 h-44">
+          <canvas id="budgetChart"></canvas>
+        </div>
+      </div>
+    </div>
+
     <!-- Filters -->
-    <div class="bg-white p-3 rounded-xl shadow-sm mb-4 flex flex-wrap gap-2">
+    <div class="bg-white p-3.5 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2">
       <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..."
-        class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
-      <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm">
+        class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
+      <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm font-medium">
+        <option value="ALL">All Temp (Hot/Cold)</option>
+        <option value="Hot">🔥 Hot</option>
+        <option value="Warm">🌤️ Warm</option>
+        <option value="Cold">❄️ Cold</option>
+      </select>
+      <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
         <option value="ALL">All Status</option>
         <option value="New Lead">New Lead</option>
         <option value="Contacted">Contacted</option>
@@ -571,16 +664,22 @@ async def crm_dashboard():
         <option value="Booked">Booked</option>
         <option value="Not Interested">Not Interested</option>
       </select>
-      <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm">
+      <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
         <option value="ALL">All BHK</option>
         <option value="2 BHK">2 BHK</option>
         <option value="2.5 BHK">2.5 BHK</option>
         <option value="3 BHK">3 BHK</option>
       </select>
+      <select id="budgetFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
+        <option value="ALL">All Budget</option>
+        <option value="70L - 80L">70L - 80L</option>
+        <option value="80L - 1 Cr">80L - 1 Cr</option>
+        <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
+      </select>
     </div>
 
     <!-- Leads Container -->
-    <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+    <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
   </div>
 
   <!-- Add Lead Modal -->
@@ -588,26 +687,41 @@ async def crm_dashboard():
     <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl">
       <h2 class="text-lg font-bold mb-3">Add New Walk-in / Call Lead</h2>
       <div class="space-y-2.5 text-sm">
-        <input id="mName" type="text" placeholder="Customer Name" class="w-full border rounded-lg px-3 py-2" />
-        <input id="mPhone" type="tel" placeholder="Mobile Number (10 digits)" class="w-full border rounded-lg px-3 py-2" />
-        <select id="mReq" class="w-full border rounded-lg px-3 py-2">
-          <option value="2 BHK">2 BHK</option>
-          <option value="2.5 BHK">2.5 BHK</option>
-          <option value="3 BHK">3 BHK</option>
-          <option value="-">Not Decided</option>
-        </select>
-        <select id="mSource" class="w-full border rounded-lg px-3 py-2">
-          <option value="Site Walk-in">Site Walk-in</option>
-          <option value="Phone Call">Phone Call</option>
-          <option value="Channel Partner">Channel Partner</option>
-          <option value="Reference">Reference</option>
-        </select>
-        <input id="mVisit" type="text" placeholder="Visit Date (e.g. 20-Dec-2026)" class="w-full border rounded-lg px-3 py-2" />
-        <input id="mNotes" type="text" placeholder="Notes / Budget" class="w-full border rounded-lg px-3 py-2" />
+        <input id="mName" type="text" placeholder="Customer Name" class="w-full border rounded-xl px-3 py-2" />
+        <input id="mPhone" type="tel" placeholder="Mobile Number (10 digits)" class="w-full border rounded-xl px-3 py-2" />
+        <div class="grid grid-cols-2 gap-2">
+          <select id="mReq" class="w-full border rounded-xl px-3 py-2">
+            <option value="2 BHK">2 BHK</option>
+            <option value="2.5 BHK">2.5 BHK</option>
+            <option value="3 BHK">3 BHK</option>
+            <option value="-">Not Decided</option>
+          </select>
+          <select id="mBudget" class="w-full border rounded-xl px-3 py-2">
+            <option value="-">Select Budget</option>
+            <option value="70L - 80L">70L - 80L</option>
+            <option value="80L - 1 Cr">80L - 1 Cr</option>
+            <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <select id="mTemp" class="w-full border rounded-xl px-3 py-2">
+            <option value="Hot">🔥 Hot</option>
+            <option value="Warm" selected>🌤️ Warm</option>
+            <option value="Cold">❄️ Cold</option>
+          </select>
+          <select id="mSource" class="w-full border rounded-xl px-3 py-2">
+            <option value="Site Walk-in">Site Walk-in</option>
+            <option value="Phone Call">Phone Call</option>
+            <option value="Channel Partner">Channel Partner</option>
+            <option value="Reference">Reference</option>
+          </select>
+        </div>
+        <input id="mVisit" type="text" placeholder="Visit Date (e.g. 20-Dec-2026)" class="w-full border rounded-xl px-3 py-2" />
+        <input id="mNotes" type="text" placeholder="Notes / Remarks" class="w-full border rounded-xl px-3 py-2" />
       </div>
       <div class="flex justify-end gap-2 mt-4">
-        <button onclick="closeAddModal()" class="px-4 py-2 text-sm rounded-lg border">Cancel</button>
-        <button onclick="saveNewLead()" class="px-4 py-2 text-sm rounded-lg bg-slate-900 text-white font-semibold">Save Lead</button>
+        <button onclick="closeAddModal()" class="px-4 py-2 text-sm rounded-xl border">Cancel</button>
+        <button onclick="saveNewLead()" class="px-4 py-2 text-sm rounded-xl bg-slate-900 text-white font-semibold">Save Lead</button>
       </div>
     </div>
   </div>
@@ -615,6 +729,7 @@ async def crm_dashboard():
 <script>
   let crmPwd = localStorage.getItem("avisha_crm_pwd") || "";
   let allLeads = [];
+  let charts = {};
 
   if (crmPwd) {
     verifyAndStart(crmPwd);
@@ -625,6 +740,17 @@ async def crm_dashboard():
     verifyAndStart(val);
   }
 
+  function normalizeLead(l) {
+    return {
+      ...l,
+      row: l.row_index || l.row || l.id,
+      status: l.lead_status || l.status || "New Lead",
+      temperature: l.temperature || "Warm",
+      budget: (l.budget && l.budget !== "0") ? l.budget : "-",
+      source: l.campaign || l.platform || l.source || "Direct"
+    };
+  }
+
   async function verifyAndStart(pwd) {
     const res = await fetch(`/api/leads?pwd=${encodeURIComponent(pwd)}`);
     if (res.status === 200) {
@@ -633,8 +759,8 @@ async def crm_dashboard():
       document.getElementById("loginBox").classList.add("hidden");
       document.getElementById("crmApp").classList.remove("hidden");
       const data = await res.json();
-      allLeads = data.leads || [];
-      updateStats();
+      allLeads = (data.leads || []).map(normalizeLead);
+      updateStatsAndCharts();
       renderLeads();
     } else {
       document.getElementById("loginErr").classList.remove("hidden");
@@ -645,29 +771,86 @@ async def crm_dashboard():
     const res = await fetch(`/api/leads?pwd=${encodeURIComponent(crmPwd)}`);
     if (res.status === 200) {
       const data = await res.json();
-      allLeads = data.leads || [];
-      updateStats();
+      allLeads = (data.leads || []).map(normalizeLead);
+      updateStatsAndCharts();
       renderLeads();
     }
   }
 
-  function updateStats() {
+  function renderDonut(canvasId, labels, values, colors) {
+    const ctx = document.getElementById(canvasId).getContext("2d");
+    if (charts[canvasId]) charts[canvasId].destroy();
+    charts[canvasId] = new Chart(ctx, {
+      type: "doughnut",
+      data: {
+        labels: labels,
+        datasets: [{
+          data: values,
+          backgroundColor: colors,
+          borderWidth: 2,
+          borderColor: "#ffffff"
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: "62%",
+        plugins: {
+          legend: {
+            position: "bottom",
+            labels: { boxWidth: 10, font: { size: 10 } }
+          }
+        }
+      }
+    });
+  }
+
+  function updateStatsAndCharts() {
     document.getElementById("statTotal").innerText = allLeads.length;
+    document.getElementById("statHot").innerText = allLeads.filter(l => l.temperature === "Hot").length;
     document.getElementById("statNew").innerText = allLeads.filter(l => l.status === "New Lead").length;
     document.getElementById("statVisits").innerText = allLeads.filter(l => (l.status || "").includes("Site Visit")).length;
     document.getElementById("statBooked").innerText = allLeads.filter(l => l.status === "Booked").length;
+
+    // 1. Temperature Chart
+    const hotCnt = allLeads.filter(l => l.temperature === "Hot").length;
+    const warmCnt = allLeads.filter(l => l.temperature === "Warm").length;
+    const coldCnt = allLeads.filter(l => l.temperature === "Cold").length;
+    renderDonut("tempChart", ["Hot", "Warm", "Cold"], [hotCnt, warmCnt, coldCnt], ["#f43f5e", "#f59e0b", "#38bdf8"]);
+
+    // 2. BHK Chart
+    const b2 = allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length;
+    const b25 = allLeads.filter(l => (l.requirement || "").includes("2.5")).length;
+    const b3 = allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length;
+    renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [b2, b25, b3], ["#6366f1", "#10b981", "#f97316"]);
+
+    // 3. Budget Chart
+    const bud1 = allLeads.filter(l => (l.budget || "").includes("70")).length;
+    const bud2 = allLeads.filter(l => (l.budget || "").includes("80L - 1")).length;
+    const bud3 = allLeads.filter(l => (l.budget || "").includes("1.20")).length;
+    renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr-1.20Cr"], [bud1, bud2, bud3], ["#14b8a6", "#8b5cf6", "#ec4899"]);
+  }
+
+  function getTempBadge(temp) {
+    if (temp === "Hot") return "bg-rose-100 text-rose-700 border-rose-200";
+    if (temp === "Cold") return "bg-sky-100 text-sky-700 border-sky-200";
+    return "bg-amber-100 text-amber-700 border-amber-200";
   }
 
   function renderLeads() {
     const q = document.getElementById("searchInput").value.toLowerCase();
+    const tp = document.getElementById("tempFilter").value;
     const st = document.getElementById("statusFilter").value;
     const rq = document.getElementById("reqFilter").value;
+    const bg = document.getElementById("budgetFilter").value;
 
     const filtered = allLeads.filter(l => {
       const matchText = (l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q);
+      const matchTp = tp === "ALL" || l.temperature === tp;
       const matchSt = st === "ALL" || l.status === st;
       const matchRq = rq === "ALL" || (l.requirement || "").includes(rq);
-      return matchText && matchSt && matchRq;
+      const matchBg = bg === "ALL" || (l.budget || "").includes(bg);
+      return matchText && matchTp && matchSt && matchRq && matchBg;
     });
 
     const container = document.getElementById("leadsList");
@@ -677,22 +860,29 @@ async def crm_dashboard():
     }
 
     const statuses = ["New Lead", "Contacted", "Site Visit Scheduled", "Site Visit Done", "Booked", "Not Interested"];
+    const temps = ["Hot", "Warm", "Cold"];
+    const budgets = ["-", "70L - 80L", "80L - 1 Cr", "1 Cr - 1.20 Cr"];
 
     container.innerHTML = filtered.map(l => {
       const cleanPhone = (l.phone || "").replace(/\\D/g, "");
       const waMsg = encodeURIComponent(`Hello ${l.name}, reaching out from AVISHA by WER1 Group.`);
-      const optionsHtml = statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("");
+      const statusOpts = statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("");
+      const tempOpts = temps.map(t => `<option value="${t}" ${l.temperature === t ? "selected" : ""}>${t === "Hot" ? "🔥 Hot" : t === "Cold" ? "❄️ Cold" : "🌤️ Warm"}</option>`).join("");
+      const budgetOpts = budgets.map(b => `<option value="${b}" ${l.budget === b ? "selected" : ""}>${b === "-" ? "Budget: -" : b}</option>`).join("");
 
       return `
         <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between gap-3">
           <div>
             <div class="flex justify-between items-start gap-2">
               <div>
-                <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600">${l.lead_id || ""} • ${l.source || "WhatsApp"}</span>
+                <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600">#${l.row || ""} • ${l.source}</span>
                 <h3 class="text-base font-bold text-slate-900 mt-1">${l.name || "Lead"}</h3>
                 <p class="text-xs text-slate-500">+${cleanPhone} • ${l.date || ""}</p>
               </div>
-              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${l.requirement || "-"}</span>
+              <div class="flex flex-col items-end gap-1">
+                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-100">${l.requirement || "-"}</span>
+                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-100">💰 ${l.budget}</span>
+              </div>
             </div>
 
             <div class="mt-2 text-xs text-slate-600 space-y-1">
@@ -701,29 +891,46 @@ async def crm_dashboard():
             </div>
           </div>
 
-          <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex gap-2">
+          <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex gap-1.5">
               <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">Call</a>
               <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-emerald-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">WhatsApp</a>
             </div>
-            <select onchange="updateStatus(${l.row}, this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-slate-50">
-              ${optionsHtml}
-            </select>
+            <div class="flex flex-wrap gap-1.5">
+              <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-semibold ${getTempBadge(l.temperature)}">
+                ${tempOpts}
+              </select>
+              <select onchange="updateLeadField(${l.row}, 'budget', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-slate-50">
+                ${budgetOpts}
+              </select>
+              <select onchange="updateLeadField(${l.row}, 'status', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-slate-50">
+                ${statusOpts}
+              </select>
+            </div>
           </div>
         </div>
       `;
     }).join("");
   }
 
-  async function updateStatus(row, newStatus) {
+  async function updateLeadField(row, field, value) {
+    const item = allLeads.find(x => x.row === row);
+    if (!item) return;
+    item[field] = value;
+
     await fetch("/api/leads/update", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ pwd: crmPwd, row: row, status: newStatus })
+      body: JSON.stringify({
+        pwd: crmPwd,
+        row: row,
+        status: item.status,
+        temperature: item.temperature,
+        budget: item.budget
+      })
     });
-    const item = allLeads.find(x => x.row === row);
-    if (item) item.status = newStatus;
-    updateStats();
+    updateStatsAndCharts();
+    renderLeads();
   }
 
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
@@ -735,6 +942,8 @@ async def crm_dashboard():
       name: document.getElementById("mName").value.trim(),
       phone: document.getElementById("mPhone").value.trim(),
       requirement: document.getElementById("mReq").value,
+      budget: document.getElementById("mBudget").value,
+      temperature: document.getElementById("mTemp").value,
       source: document.getElementById("mSource").value,
       visit_date: document.getElementById("mVisit").value.trim(),
       notes: document.getElementById("mNotes").value.trim()
