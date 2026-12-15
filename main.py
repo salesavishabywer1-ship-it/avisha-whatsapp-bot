@@ -2,7 +2,7 @@ import os
 import re
 import json
 import httpx
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Request, Query
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
@@ -16,8 +16,48 @@ GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
 BROCHURE_PDF_URL = os.getenv("BROCHURE_PDF_URL", "")
 CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
 
-# In-memory user session store
+IST = timezone(timedelta(hours=5, minutes=30))
+
+# In-memory user session & live chat store
 user_sessions = {}
+chat_threads = {}  # phone -> {"name": str, "phone": str, "bot_paused": bool, "last_time": str, "unread": int, "messages": []}
+
+
+def now_ist_str():
+    return datetime.now(IST).strftime("%d-%b-%Y, %I:%M %p")
+
+
+def short_ist_time():
+    return datetime.now(IST).strftime("%I:%M %p")
+
+
+def log_chat_message(phone: str, name: str, sender: str, text: str):
+    clean = re.sub(r"\D", "", phone or "")
+    if not clean:
+        return
+    if clean not in chat_threads:
+        chat_threads[clean] = {
+            "phone": clean,
+            "name": name or "WhatsApp Lead",
+            "bot_paused": False,
+            "last_time": short_ist_time(),
+            "unread": 0,
+            "messages": [],
+        }
+    thread = chat_threads[clean]
+    if name and name != "WhatsApp Lead":
+        thread["name"] = name
+    thread["last_time"] = short_ist_time()
+    if sender == "customer":
+        thread["unread"] = thread.get("unread", 0) + 1
+    thread["messages"].append({
+        "sender": sender,  # "customer" | "bot" | "agent"
+        "text": text,
+        "time": now_ist_str(),
+    })
+    if len(thread["messages"]) > 100:
+        thread["messages"] = thread["messages"][-100:]
+
 
 # Multi-language Content Dictionary
 MESSAGES = {
@@ -60,9 +100,10 @@ MESSAGES = {
 # ---------------------------------------------------------
 # HELPER FUNCTIONS: WHATSAPP & GOOGLE SHEET SYNC
 # ---------------------------------------------------------
-async def send_whatsapp_text(to_phone: str, text: str):
+async def send_whatsapp_text(to_phone: str, text: str, sender_role: str = "bot"):
+    log_chat_message(to_phone, "", sender_role, text)
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
-        return
+        return False
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
     headers = {
         "Authorization": f"Bearer {WHATSAPP_TOKEN}",
@@ -75,10 +116,13 @@ async def send_whatsapp_text(to_phone: str, text: str):
         "text": {"body": text},
     }
     async with httpx.AsyncClient(timeout=15.0) as client:
-        await client.post(url, headers=headers, json=payload)
+        resp = await client.post(url, headers=headers, json=payload)
+        return resp.status_code < 400
 
 
 async def send_whatsapp_buttons(to_phone: str, body_text: str, buttons: list):
+    btn_labels = " | ".join([b["title"] for b in buttons[:3]])
+    log_chat_message(to_phone, "", "bot", f"{body_text}\n[Options: {btn_labels}]")
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
@@ -115,6 +159,7 @@ async def send_brochure(to_phone: str, lang: str = "en"):
     t = MESSAGES.get(lang, MESSAGES["en"])
 
     if BROCHURE_PDF_URL and BROCHURE_PDF_URL.startswith("http"):
+        log_chat_message(to_phone, "", "bot", "📄 [Sent AVISHA_Project_Brochure.pdf]")
         payload = {
             "messaging_product": "whatsapp",
             "to": to_phone,
@@ -160,7 +205,7 @@ async def fetch_leads_from_sheet():
 
 
 # ---------------------------------------------------------
-# 1. HEALTH CHECK
+# 1. HEALTH CHECK & PWA MANIFEST
 # ---------------------------------------------------------
 @app.get("/")
 async def home():
@@ -171,6 +216,27 @@ async def home():
         "meta_webhook": "/meta-leads",
         "whatsapp_webhook": "/webhook",
     }
+
+
+@app.get("/manifest.json")
+async def crm_manifest():
+    return JSONResponse(
+        content={
+            "name": "AVISHA Sales CRM & WhatsApp",
+            "short_name": "AVISHA CRM",
+            "start_url": "/crm",
+            "display": "standalone",
+            "background_color": "#0f172a",
+            "theme_color": "#0f172a",
+            "icons": [
+                {
+                    "src": "https://cdn-icons-png.flaticon.com/512/3135/3135715.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                }
+            ],
+        }
+    )
 
 
 # ---------------------------------------------------------
@@ -216,6 +282,15 @@ async def handle_whatsapp_message(request: Request):
                         if interactive.get("type") == "button_reply":
                             button_id = interactive.get("button_reply", {}).get("id", "")
                             text_body = interactive.get("button_reply", {}).get("title", "")
+                    else:
+                        text_body = f"[{msg_type.upper()} attachment]"
+
+                    log_chat_message(from_phone, profile_name, "customer", text_body)
+
+                    # If agent took over chat manually, pause automated bot replies
+                    clean_ph = re.sub(r"\D", "", from_phone)
+                    if chat_threads.get(clean_ph, {}).get("bot_paused"):
+                        continue
 
                     await process_bot_conversation(from_phone, profile_name, text_body, button_id)
     except Exception as e:
@@ -497,14 +572,77 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
 
 
 # ---------------------------------------------------------
-# 4. CUSTOM WEB APP CRM API & UI (/crm)
+# 4. CUSTOM WEB APP CRM & LIVE WHATSAPP CHAT API (/crm)
 # ---------------------------------------------------------
 @app.get("/api/leads")
 async def api_get_leads(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     leads = await fetch_leads_from_sheet()
+    # Seed chat threads with existing sheet leads so you can message anyone anytime
+    for l in leads:
+        ph = re.sub(r"\D", "", str(l.get("phone", "")))
+        if ph and ph not in chat_threads:
+            chat_threads[ph] = {
+                "phone": ph,
+                "name": l.get("name") or "Lead",
+                "bot_paused": False,
+                "last_time": str(l.get("date", ""))[:11],
+                "unread": 0,
+                "messages": [
+                    {
+                        "sender": "bot",
+                        "text": f"Lead synced ({l.get('requirement', '-')} | Budget: {l.get('budget', '-')}). Notes: {l.get('notes', '-')}",
+                        "time": str(l.get("date", "")),
+                    }
+                ],
+            }
     return {"leads": leads}
+
+
+@app.get("/api/chats")
+async def api_get_chats(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    threads = list(chat_threads.values())
+    return {"chats": threads}
+
+
+@app.post("/api/chats/send")
+async def api_send_chat(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+
+    phone = re.sub(r"\D", "", body.get("phone", ""))
+    if len(phone) == 10:
+        phone = "91" + phone
+    message = body.get("message", "").strip()
+    name = body.get("name", "Lead")
+
+    if not phone or not message:
+        return JSONResponse(content={"error": "Missing phone or message"}, status_code=400)
+
+    if phone not in chat_threads:
+        log_chat_message(phone, name, "agent", message)
+    else:
+        chat_threads[phone]["bot_paused"] = True
+        chat_threads[phone]["unread"] = 0
+
+    ok = await send_whatsapp_text(phone, message, sender_role="agent")
+    return {"status": "sent" if ok else "logged", "thread": chat_threads.get(phone)}
+
+
+@app.post("/api/chats/toggle_bot")
+async def api_toggle_bot(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = re.sub(r"\D", "", body.get("phone", ""))
+    if phone in chat_threads:
+        chat_threads[phone]["bot_paused"] = bool(body.get("paused", False))
+        chat_threads[phone]["unread"] = 0
+    return {"status": "ok", "bot_paused": chat_threads.get(phone, {}).get("bot_paused", False)}
 
 
 @app.post("/api/leads/update")
@@ -561,7 +699,12 @@ async def crm_dashboard():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AVISHA CRM | Sales & Analytics</title>
+  <title>AVISHA CRM | Sales & Live WhatsApp</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AVISHA CRM" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
@@ -571,7 +714,7 @@ async def crm_dashboard():
   <div id="loginBox" class="min-h-screen flex items-center justify-center p-4">
     <div class="bg-white p-6 rounded-2xl shadow-lg w-full max-w-sm">
       <h1 class="text-2xl font-bold text-slate-900">AVISHA CRM</h1>
-      <p class="text-sm text-slate-500 mb-4">WER1 Group — Sales Dashboard</p>
+      <p class="text-sm text-slate-500 mb-4">WER1 Group — Sales & WhatsApp App</p>
       <input id="pwdInput" type="password" placeholder="Enter CRM Password"
         class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-amber-500" />
       <button onclick="login()" class="w-full bg-slate-900 text-white font-semibold py-2 rounded-lg hover:bg-slate-800">
@@ -582,104 +725,145 @@ async def crm_dashboard():
   </div>
 
   <!-- Main CRM Dashboard -->
-  <div id="crmApp" class="hidden max-w-6xl mx-auto p-4 pb-20">
+  <div id="crmApp" class="hidden max-w-6xl mx-auto p-3 sm:p-4 pb-20">
     <!-- Top Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-5 rounded-2xl shadow-md mb-5">
+    <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-4 rounded-2xl shadow-md mb-4">
       <div>
-        <h1 class="text-xl font-bold tracking-wide">AVISHA — Sales CRM & Analytics</h1>
-        <p class="text-xs text-slate-300">Live Synced with Google Sheets, Meta Ads & WhatsApp Bot</p>
+        <h1 class="text-lg sm:text-xl font-bold tracking-wide">AVISHA — Sales CRM & WhatsApp</h1>
+        <p class="text-[11px] text-slate-300">IST Live Synced • Google Sheets, Meta Ads & Bot</p>
       </div>
-      <div class="flex gap-2">
-        <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-sm px-3.5 py-2 rounded-xl hover:bg-amber-400 shadow-sm">
+      <div class="flex flex-wrap gap-2">
+        <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs sm:text-sm px-3 py-2 rounded-xl">
+          📊 Leads & Graphs
+        </button>
+        <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-emerald-500">
+          💬 Live WhatsApp Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
+        </button>
+        <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-400">
           + Add Lead
         </button>
-        <button onclick="loadLeads()" class="bg-slate-700 text-white text-sm px-3.5 py-2 rounded-xl hover:bg-slate-600">
-          Refresh
+        <button onclick="refreshAll()" class="bg-slate-700 text-white text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-slate-600">
+          ↻
         </button>
       </div>
     </div>
 
-    <!-- Stats Cards -->
-    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-5">
-      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
-        <p class="text-xs text-slate-500">Total Leads</p>
-        <p id="statTotal" class="text-2xl font-bold">0</p>
-      </div>
-      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
-        <p class="text-xs text-slate-500">🔥 Hot Leads</p>
-        <p id="statHot" class="text-2xl font-bold text-rose-600">0</p>
-      </div>
-      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-blue-500">
-        <p class="text-xs text-slate-500">New Leads</p>
-        <p id="statNew" class="text-2xl font-bold text-blue-600">0</p>
-      </div>
-      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
-        <p class="text-xs text-slate-500">Site Visits</p>
-        <p id="statVisits" class="text-2xl font-bold text-amber-600">0</p>
-      </div>
-      <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1">
-        <p class="text-xs text-slate-500">Booked</p>
-        <p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p>
-      </div>
-    </div>
-
-    <!-- Round Donut Charts Section -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
-      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Lead Temperature (Hot / Warm / Cold)</h3>
-        <div class="w-44 h-44">
-          <canvas id="tempChart"></canvas>
+    <!-- VIEW 1: LEADS & GRAPHS -->
+    <div id="leadsView">
+      <!-- Stats Cards -->
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
+          <p class="text-xs text-slate-500">Total Leads</p>
+          <p id="statTotal" class="text-2xl font-bold">0</p>
+        </div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
+          <p class="text-xs text-slate-500">🔥 Hot Leads</p>
+          <p id="statHot" class="text-2xl font-bold text-rose-600">0</p>
+        </div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-blue-500">
+          <p class="text-xs text-slate-500">New Leads</p>
+          <p id="statNew" class="text-2xl font-bold text-blue-600">0</p>
+        </div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
+          <p class="text-xs text-slate-500">Site Visits</p>
+          <p id="statVisits" class="text-2xl font-bold text-amber-600">0</p>
+        </div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1">
+          <p class="text-xs text-slate-500">Booked</p>
+          <p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p>
         </div>
       </div>
-      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Configuration Demand (BHK)</h3>
-        <div class="w-44 h-44">
-          <canvas id="bhkChart"></canvas>
+
+      <!-- Round Donut Charts Section -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Lead Temperature (Hot / Warm / Cold)</h3>
+          <div class="w-44 h-44"><canvas id="tempChart"></canvas></div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Configuration Demand (BHK)</h3>
+          <div class="w-44 h-44"><canvas id="bhkChart"></canvas></div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Budget Distribution</h3>
+          <div class="w-44 h-44"><canvas id="budgetChart"></canvas></div>
         </div>
       </div>
-      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Budget Distribution</h3>
-        <div class="w-44 h-44">
-          <canvas id="budgetChart"></canvas>
+
+      <!-- Filters -->
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2">
+        <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..."
+          class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
+        <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm font-medium">
+          <option value="ALL">All Temp (Hot/Cold)</option>
+          <option value="Hot">🔥 Hot</option>
+          <option value="Warm">🌤️ Warm</option>
+          <option value="Cold">❄️ Cold</option>
+        </select>
+        <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
+          <option value="ALL">All Status</option>
+          <option value="New Lead">New Lead</option>
+          <option value="Contacted">Contacted</option>
+          <option value="Site Visit Scheduled">Site Visit Scheduled</option>
+          <option value="Site Visit Done">Site Visit Done</option>
+          <option value="Booked">Booked</option>
+          <option value="Not Interested">Not Interested</option>
+        </select>
+        <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
+          <option value="ALL">All BHK</option>
+          <option value="2 BHK">2 BHK</option>
+          <option value="2.5 BHK">2.5 BHK</option>
+          <option value="3 BHK">3 BHK</option>
+        </select>
+        <select id="budgetFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
+          <option value="ALL">All Budget</option>
+          <option value="70L - 80L">70L - 80L</option>
+          <option value="80L - 1 Cr">80L - 1 Cr</option>
+          <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
+        </select>
+      </div>
+
+      <!-- Leads Container -->
+      <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
+    </div>
+
+    <!-- VIEW 2: LIVE WHATSAPP CHAT INBOX -->
+    <div id="chatView" class="hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
+      <!-- Left: Chat Contact List -->
+      <div class="border-r border-slate-200 flex flex-col bg-slate-50">
+        <div class="p-3 bg-emerald-800 text-white font-semibold text-sm flex justify-between items-center">
+          <span>WhatsApp Conversations</span>
+          <button onclick="loadChats()" class="text-xs bg-emerald-700 px-2 py-1 rounded">Sync</button>
+        </div>
+        <div id="chatContacts" class="divide-y divide-slate-200 overflow-y-auto max-h-[65vh]"></div>
+      </div>
+
+      <!-- Right: WhatsApp Message Window -->
+      <div class="md:col-span-2 flex flex-col bg-[#efeae2]">
+        <div id="chatHeader" class="p-3 bg-emerald-900 text-white flex justify-between items-center">
+          <div>
+            <p id="activeChatName" class="font-bold text-sm">Select a customer chat</p>
+            <p id="activeChatPhone" class="text-[11px] text-emerald-200">Live WhatsApp Cloud Inbox</p>
+          </div>
+          <button id="botToggleBtn" onclick="toggleBotForActive()" class="hidden text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950">
+            Bot: Active
+          </button>
+        </div>
+
+        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[55vh]">
+          <p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा किंवा लीड कार्डवरील 'In-App Chat' बटण दाबा.</p>
+        </div>
+
+        <div class="p-2.5 bg-slate-100 border-t border-slate-300 flex gap-2">
+          <input id="chatReplyInput" onkeydown="if(event.key==='Enter') sendChatReply()" type="text"
+            placeholder="Type a WhatsApp reply..."
+            class="flex-1 rounded-full border border-slate-300 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+          <button onclick="sendChatReply()" class="bg-emerald-600 text-white font-semibold text-sm px-5 py-2 rounded-full hover:bg-emerald-700">
+            Send ➤
+          </button>
         </div>
       </div>
     </div>
-
-    <!-- Filters -->
-    <div class="bg-white p-3.5 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2">
-      <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..."
-        class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
-      <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm font-medium">
-        <option value="ALL">All Temp (Hot/Cold)</option>
-        <option value="Hot">🔥 Hot</option>
-        <option value="Warm">🌤️ Warm</option>
-        <option value="Cold">❄️ Cold</option>
-      </select>
-      <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
-        <option value="ALL">All Status</option>
-        <option value="New Lead">New Lead</option>
-        <option value="Contacted">Contacted</option>
-        <option value="Site Visit Scheduled">Site Visit Scheduled</option>
-        <option value="Site Visit Done">Site Visit Done</option>
-        <option value="Booked">Booked</option>
-        <option value="Not Interested">Not Interested</option>
-      </select>
-      <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
-        <option value="ALL">All BHK</option>
-        <option value="2 BHK">2 BHK</option>
-        <option value="2.5 BHK">2.5 BHK</option>
-        <option value="3 BHK">3 BHK</option>
-      </select>
-      <select id="budgetFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
-        <option value="ALL">All Budget</option>
-        <option value="70L - 80L">70L - 80L</option>
-        <option value="80L - 1 Cr">80L - 1 Cr</option>
-        <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
-      </select>
-    </div>
-
-    <!-- Leads Container -->
-    <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
   </div>
 
   <!-- Add Lead Modal -->
@@ -729,20 +913,40 @@ async def crm_dashboard():
 <script>
   let crmPwd = localStorage.getItem("avisha_crm_pwd") || "";
   let allLeads = [];
+  let allChats = [];
+  let activeChatPhone = "";
   let charts = {};
 
-  if (crmPwd) {
-    verifyAndStart(crmPwd);
-  }
+  if (crmPwd) verifyAndStart(crmPwd);
 
   function login() {
-    const val = document.getElementById("pwdInput").value.trim();
-    verifyAndStart(val);
+    verifyAndStart(document.getElementById("pwdInput").value.trim());
+  }
+
+  function formatIstDate(raw) {
+    if (!raw) return "";
+    const s = String(raw);
+    if (s.includes("GMT") || s.includes("Standard Time")) {
+      const d = new Date(s);
+      if (!isNaN(d.getTime())) {
+        return d.toLocaleString("en-IN", {
+          timeZone: "Asia/Kolkata",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true
+        });
+      }
+    }
+    return s;
   }
 
   function normalizeLead(l) {
     return {
       ...l,
+      date: formatIstDate(l.date),
       row: l.row_index || l.row || l.id,
       status: l.lead_status || l.status || "New Lead",
       temperature: l.temperature || "Warm",
@@ -762,9 +966,16 @@ async def crm_dashboard():
       allLeads = (data.leads || []).map(normalizeLead);
       updateStatsAndCharts();
       renderLeads();
+      loadChats();
+      setInterval(loadChats, 10000);
     } else {
       document.getElementById("loginErr").classList.remove("hidden");
     }
+  }
+
+  async function refreshAll() {
+    await loadLeads();
+    await loadChats();
   }
 
   async function loadLeads() {
@@ -777,6 +988,145 @@ async def crm_dashboard():
     }
   }
 
+  function switchTab(tab) {
+    const leadsView = document.getElementById("leadsView");
+    const chatView = document.getElementById("chatView");
+    if (tab === "chat") {
+      leadsView.classList.add("hidden");
+      chatView.classList.remove("hidden");
+      loadChats();
+    } else {
+      chatView.classList.add("hidden");
+      leadsView.classList.remove("hidden");
+    }
+  }
+
+  function openLeadChat(phone, name) {
+    switchTab("chat");
+    selectChatThread(phone, name);
+  }
+
+  async function loadChats() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/chats?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status !== 200) return;
+    const data = await res.json();
+    allChats = data.chats || [];
+
+    const totalUnread = allChats.reduce((acc, c) => acc + (c.unread || 0), 0);
+    const badge = document.getElementById("unreadBadge");
+    if (totalUnread > 0) {
+      badge.innerText = totalUnread;
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+
+    renderChatContacts();
+    if (activeChatPhone) {
+      renderActiveChatMessages();
+    }
+  }
+
+  function renderChatContacts() {
+    const box = document.getElementById("chatContacts");
+    if (!allChats.length) {
+      box.innerHTML = `<p class="p-4 text-xs text-slate-400">No conversations yet.</p>`;
+      return;
+    }
+    box.innerHTML = allChats.map(c => {
+      const lastMsg = (c.messages && c.messages.length) ? c.messages[c.messages.length - 1].text : "";
+      const activeCls = c.phone === activeChatPhone ? "bg-emerald-50" : "bg-white hover:bg-slate-50";
+      return `
+        <div onclick="selectChatThread('${c.phone}', '${(c.name || "").replace(/'/g, "")}')" class="p-3 cursor-pointer ${activeCls}">
+          <div class="flex justify-between items-center">
+            <p class="font-bold text-sm text-slate-900 truncate">${c.name || c.phone}</p>
+            <span class="text-[10px] text-slate-400">${c.last_time || ""}</span>
+          </div>
+          <p class="text-[11px] text-slate-500">+${c.phone}</p>
+          <p class="text-xs text-slate-600 truncate mt-0.5">${lastMsg}</p>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function selectChatThread(phone, name) {
+    activeChatPhone = phone;
+    document.getElementById("activeChatName").innerText = name || phone;
+    document.getElementById("activeChatPhone").innerText = "+" + phone;
+    document.getElementById("botToggleBtn").classList.remove("hidden");
+    renderChatContacts();
+    renderActiveChatMessages();
+  }
+
+  function renderActiveChatMessages() {
+    const thread = allChats.find(c => c.phone === activeChatPhone);
+    const msgBox = document.getElementById("chatMessages");
+    const toggleBtn = document.getElementById("botToggleBtn");
+
+    if (!thread) {
+      msgBox.innerHTML = `<p class="text-center text-xs text-slate-500 mt-6">Start typing below to send a WhatsApp message to +${activeChatPhone}.</p>`;
+      return;
+    }
+
+    toggleBtn.innerText = thread.bot_paused ? "⏸ Bot Paused (Resume)" : "🤖 Bot Active (Pause)";
+    toggleBtn.className = thread.bot_paused
+      ? "text-xs font-semibold px-3 py-1.5 rounded-lg bg-rose-500 text-white"
+      : "text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950";
+
+    msgBox.innerHTML = (thread.messages || []).map(m => {
+      const isCustomer = m.sender === "customer";
+      const alignCls = isCustomer ? "justify-start" : "justify-end";
+      const bubbleCls = isCustomer
+        ? "bg-white text-slate-800 rounded-tl-none"
+        : m.sender === "agent"
+          ? "bg-[#d9fdd3] text-slate-900 rounded-tr-none border border-emerald-300"
+          : "bg-[#e7ffdb] text-slate-800 rounded-tr-none";
+      const tag = isCustomer ? "Customer" : m.sender === "agent" ? "You (Sales)" : "AVISHA Bot";
+
+      return `
+        <div class="flex ${alignCls}">
+          <div class="max-w-[80%] px-3 py-2 rounded-2xl shadow-sm text-xs ${bubbleCls}">
+            <p class="text-[10px] font-bold text-emerald-800 mb-0.5">${tag}</p>
+            <p class="whitespace-pre-line leading-relaxed">${m.text}</p>
+            <p class="text-[9px] text-slate-400 text-right mt-1">${m.time || ""}</p>
+          </div>
+        </div>
+      `;
+    }).join("");
+    msgBox.scrollTop = msgBox.scrollHeight;
+  }
+
+  async function sendChatReply() {
+    if (!activeChatPhone) return alert("Select a customer first");
+    const inp = document.getElementById("chatReplyInput");
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = "";
+
+    const name = document.getElementById("activeChatName").innerText;
+    const res = await fetch("/api/chats/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: name, message: text })
+    });
+    if (res.status === 200) {
+      await loadChats();
+    }
+  }
+
+  async function toggleBotForActive() {
+    if (!activeChatPhone) return;
+    const thread = allChats.find(c => c.phone === activeChatPhone);
+    const nextPaused = thread ? !thread.bot_paused : true;
+    await fetch("/api/chats/toggle_bot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, paused: nextPaused })
+    });
+    await loadChats();
+  }
+
   function renderDonut(canvasId, labels, values, colors) {
     const ctx = document.getElementById(canvasId).getContext("2d");
     if (charts[canvasId]) charts[canvasId].destroy();
@@ -784,23 +1134,13 @@ async def crm_dashboard():
       type: "doughnut",
       data: {
         labels: labels,
-        datasets: [{
-          data: values,
-          backgroundColor: colors,
-          borderWidth: 2,
-          borderColor: "#ffffff"
-        }]
+        datasets: [{ data: values, backgroundColor: colors, borderWidth: 2, borderColor: "#ffffff" }]
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         cutout: "62%",
-        plugins: {
-          legend: {
-            position: "bottom",
-            labels: { boxWidth: 10, font: { size: 10 } }
-          }
-        }
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } }
       }
     });
   }
@@ -812,19 +1152,16 @@ async def crm_dashboard():
     document.getElementById("statVisits").innerText = allLeads.filter(l => (l.status || "").includes("Site Visit")).length;
     document.getElementById("statBooked").innerText = allLeads.filter(l => l.status === "Booked").length;
 
-    // 1. Temperature Chart
     const hotCnt = allLeads.filter(l => l.temperature === "Hot").length;
     const warmCnt = allLeads.filter(l => l.temperature === "Warm").length;
     const coldCnt = allLeads.filter(l => l.temperature === "Cold").length;
     renderDonut("tempChart", ["Hot", "Warm", "Cold"], [hotCnt, warmCnt, coldCnt], ["#f43f5e", "#f59e0b", "#38bdf8"]);
 
-    // 2. BHK Chart
     const b2 = allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length;
     const b25 = allLeads.filter(l => (l.requirement || "").includes("2.5")).length;
     const b3 = allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length;
     renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [b2, b25, b3], ["#6366f1", "#10b981", "#f97316"]);
 
-    // 3. Budget Chart
     const bud1 = allLeads.filter(l => (l.budget || "").includes("70")).length;
     const bud2 = allLeads.filter(l => (l.budget || "").includes("80L - 1")).length;
     const bud3 = allLeads.filter(l => (l.budget || "").includes("1.20")).length;
@@ -893,8 +1230,9 @@ async def crm_dashboard():
 
           <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div class="flex gap-1.5">
-              <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">Call</a>
-              <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-emerald-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">WhatsApp</a>
+              <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a>
+              <button onclick="openLeadChat('${cleanPhone}', '${(l.name || "Lead").replace(/'/g, "")}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 In-App Chat</button>
+              <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-slate-200 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">WA App</a>
             </div>
             <div class="flex flex-wrap gap-1.5">
               <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-semibold ${getTempBadge(l.temperature)}">
