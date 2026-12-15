@@ -166,9 +166,7 @@ async def handle_message(msg: dict, profile_name: str) -> None:
             USER_HISTORY[sender].clear()
             await send_buttons(
                 sender,
-                "Namaste! 🙏 *AVISHA – WER1 Group* (Bhoir Colony, Chinchwad) madhe tumche swagat ahe.
-
-"
+                "Namaste! 🙏 *AVISHA – WER1 Group* (Bhoir Colony, Chinchwad) madhe tumche swagat ahe."
                 "Tumhi konti configuration shodhata ahat? (Tumhi Marathi, Hinglish kinva English madhe kahi pan vicharu shakta)",
                 [
                     ("req_2bhk", "2 BHK (619/640)"),
