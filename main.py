@@ -19,6 +19,40 @@ CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha2026")
 # In-memory user session store
 user_sessions = {}
 
+# Multi-language Content Dictionary
+MESSAGES = {
+    "en": {
+        "ask_bhk": "Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nWhich flat configuration are you looking for? Please select an option below:",
+        "brochure_sent": "Thank you, *{name}*! 🙏\nYour inquiry for *{req}* has been noted, and we have sent the *AVISHA* E-Brochure above.\n\nWhen would you like to schedule a Site Visit?",
+        "btn_weekend": "This Weekend",
+        "btn_tomorrow": "Tomorrow",
+        "btn_call": "Call Me",
+        "confirmed": "✅ Your request has been registered (*{visit_note}*).\n\nOur sales executive will contact you shortly.\n📍 *AVISHA by WER1 Group*",
+        "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nFeel free to message here anytime for pricing or site visit details.",
+        "brochure_pending": "📄 The E-Brochure for *AVISHA by WER1 Group* will be shared on this number shortly. Our sales team will get in touch with you soon."
+    },
+    "mr": {
+        "ask_bhk": "नमस्कार *{name}*! 🙏\n*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे.\n\nआपण कोणत्या फ्लॅट कॉन्फिगरेशनसाठी पाहत आहात? खालीलपैकी एक पर्याय निवडा:",
+        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपली *{req}* ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) कधी करायला आवडेल?",
+        "btn_weekend": "या वीकेंडला",
+        "btn_tomorrow": "उद्या",
+        "btn_call": "कॉल करा",
+        "confirmed": "✅ आपली नोंद पूर्ण झाली आहे (*{visit_note}*).\n\nआमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.\n📍 *AVISHA by WER1 Group*",
+        "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nकधीही साइट व्हिजिट किंवा किंमतीच्या माहितीसाठी मला येथे मेसेज करा.",
+        "brochure_pending": "📄 *AVISHA by WER1 Group* चे E-Brochure लवकरच आपल्या या नंबरवर शेअर केले जाईल. अधिक माहितीसाठी आमची सेल्स टीम आपल्याशी संपर्क साधेल."
+    },
+    "hi": {
+        "ask_bhk": "नमस्ते *{name}*! 🙏\n*AVISHA by WER1 Group* में आपका स्वागत है।\n\nआप किस फ्लैट कॉन्फ़िगरेशन की तलाश में हैं? कृपया नीचे दिए गए विकल्पों में से चुनें:",
+        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपकी *{req}* की जानकारी दर्ज कर ली गई है और ऊपर *AVISHA* का E-Brochure भेज दिया गया है।\n\nआप साइट विज़िट (Site Visit) कब करना चाहेंगे?",
+        "btn_weekend": "इस वीकेंड",
+        "btn_tomorrow": "कल (Tomorrow)",
+        "btn_call": "कॉल करें",
+        "confirmed": "✅ आपका अनुरोध दर्ज कर लिया गया है (*{visit_note}*)।\n\nहमारे सेल्स एग्जीक्यूटिव जल्द ही आपसे संपर्क करेंगे।\n📍 *AVISHA by WER1 Group*",
+        "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nकीमत या साइट विज़िट की जानकारी के लिए कभी भी यहाँ मैसेज करें।",
+        "brochure_pending": "📄 *AVISHA by WER1 Group* का E-Brochure जल्द ही आपके इस नंबर पर शेयर किया जाएगा। हमारी सेल्स टीम आपसे जल्द संपर्क करेगी।"
+    }
+}
+
 
 # ---------------------------------------------------------
 # HELPER FUNCTIONS: WHATSAPP & GOOGLE SHEET SYNC
@@ -67,7 +101,7 @@ async def send_whatsapp_buttons(to_phone: str, body_text: str, buttons: list):
         await client.post(url, headers=headers, json=payload)
 
 
-async def send_brochure(to_phone: str, customer_name: str = "Sir/Madam"):
+async def send_brochure(to_phone: str, lang: str = "en"):
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
@@ -75,6 +109,7 @@ async def send_brochure(to_phone: str, customer_name: str = "Sir/Madam"):
         "Authorization": f"Bearer {WHATSAPP_TOKEN}",
         "Content-Type": "application/json",
     }
+    t = MESSAGES.get(lang, MESSAGES["en"])
 
     if BROCHURE_PDF_URL and BROCHURE_PDF_URL.startswith("http"):
         payload = {
@@ -92,13 +127,10 @@ async def send_brochure(to_phone: str, customer_name: str = "Sir/Madam"):
             if resp.status_code >= 400:
                 await send_whatsapp_text(
                     to_phone,
-                    f"📄 *AVISHA Project E-Brochure:*\n{BROCHURE_PDF_URL}\n\nकधीही साइट व्हिजिट किंवा किंमतीच्या माहितीसाठी मला येथे मेसेज करा.",
+                    t["brochure_fallback"].format(url=BROCHURE_PDF_URL),
                 )
     else:
-        await send_whatsapp_text(
-            to_phone,
-            "📄 *AVISHA by WER1 Group* चे E-Brochure लवकरच आपल्या या नंबरवर शेअर केले जाईल. अधिक माहितीसाठी आमची सेल्स टीम आपल्याशी संपर्क साधेल.",
-        )
+        await send_whatsapp_text(to_phone, t["brochure_pending"])
 
 
 async def sync_lead_to_sheet(payload: dict):
@@ -190,10 +222,38 @@ async def handle_whatsapp_message(request: Request):
 
 
 async def process_bot_conversation(phone: str, name: str, text: str, button_id: str):
-    session = user_sessions.get(phone, {"step": "start", "name": name, "req": "-"})
+    session = user_sessions.get(phone, {"step": "start", "name": name, "req": "-", "lang": "en"})
     lower_text = text.lower()
 
-    # Check BHK selection
+    # Step A: Handle Language Selection Button
+    if button_id in ["lang_en", "lang_mr", "lang_hi"] or lower_text in ["english", "मराठी", "marathi", "हिंदी", "hindi"]:
+        if button_id == "lang_mr" or lower_text in ["मराठी", "marathi"]:
+            lang = "mr"
+        elif button_id == "lang_hi" or lower_text in ["हिंदी", "hindi"]:
+            lang = "hi"
+        else:
+            lang = "en"
+
+        session["lang"] = lang
+        session["step"] = "asked_bhk"
+        user_sessions[phone] = session
+
+        t = MESSAGES[lang]
+        await send_whatsapp_buttons(
+            phone,
+            t["ask_bhk"].format(name=session["name"]),
+            [
+                {"id": "req_2bhk", "title": "2 BHK"},
+                {"id": "req_2_5bhk", "title": "2.5 BHK"},
+                {"id": "req_3bhk", "title": "3 BHK"},
+            ],
+        )
+        return
+
+    lang = session.get("lang", "en")
+    t = MESSAGES.get(lang, MESSAGES["en"])
+
+    # Step B: Check BHK selection
     if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(
         k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]
     ):
@@ -216,22 +276,23 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
                 "requirement": req,
                 "source": "WhatsApp Bot",
                 "lead_status": "New Lead",
+                "notes": f"Language: {lang.upper()}",
             }
         )
 
-        await send_brochure(phone, session["name"])
+        await send_brochure(phone, lang)
         await send_whatsapp_buttons(
             phone,
-            f"धन्यवाद *{session['name']}*! 🙏\nआपली *{req}* ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) कधी करायला आवडेल?",
+            t["brochure_sent"].format(name=session["name"], req=req),
             [
-                {"id": "visit_weekend", "title": "या वीकेंडला"},
-                {"id": "visit_tomorrow", "title": "उद्या"},
-                {"id": "call_me", "title": "कॉल करा"},
+                {"id": "visit_weekend", "title": t["btn_weekend"]},
+                {"id": "visit_tomorrow", "title": t["btn_tomorrow"]},
+                {"id": "call_me", "title": t["btn_call"]},
             ],
         )
         return
 
-    # Check Brochure request
+    # Step C: Check Brochure request
     if "brochure" in lower_text or "pdf" in lower_text or button_id == "get_brochure":
         await sync_lead_to_sheet(
             {
@@ -239,16 +300,17 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
                 "name": session["name"],
                 "phone": phone,
                 "source": "WhatsApp Bot",
-                "notes": "Requested Brochure",
+                "notes": f"Requested Brochure ({lang.upper()})",
             }
         )
-        await send_brochure(phone, session["name"])
+        await send_brochure(phone, lang)
         return
 
-    # Check Site Visit / Callback response
+    # Step D: Check Site Visit / Callback response
     if button_id in ["visit_weekend", "visit_tomorrow", "call_me"] or session.get("step") == "asked_visit":
         visit_note = text if text else "Requested Callback"
-        status = "Site Visit Scheduled" if "visit" in button_id or "उद्या" in text or "वीकेंड" in text else "Contacted"
+        is_visit = "visit" in button_id or any(k in lower_text for k in ["उद्या", "वीकेंड", "tomorrow", "weekend", "कल", "वीकेंड"])
+        status = "Site Visit Scheduled" if is_visit else "Contacted"
 
         await sync_lead_to_sheet(
             {
@@ -258,7 +320,7 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
                 "requirement": session.get("req", "-"),
                 "visit_date": visit_note,
                 "lead_status": status,
-                "notes": f"Customer reply: {visit_note}",
+                "notes": f"Customer reply ({lang.upper()}): {visit_note}",
             }
         )
         session["step"] = "completed"
@@ -266,12 +328,13 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
 
         await send_whatsapp_text(
             phone,
-            f"✅ आपली नोंद पूर्ण झाली आहे (*{visit_note}*).\n\nआमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.\n📍 *AVISHA by WER1 Group*",
+            t["confirmed"].format(visit_note=visit_note),
         )
         return
 
-    # Default Welcome Message
-    session["step"] = "asked_bhk"
+    # Default First Welcome Message: Language Selection Buttons
+    session["step"] = "asked_lang"
+    session["name"] = name
     user_sessions[phone] = session
 
     await sync_lead_to_sheet(
@@ -284,18 +347,18 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         }
     )
 
-    welcome_msg = (
-        f"नमस्कार *{name}*! 🙏\n"
-        "*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे.\n\n"
-        "आपण कोणत्या फ्लॅट कॉन्फिगरेशनसाठी पाहत आहात? खालीलपैकी एक पर्याय निवडा:"
+    lang_welcome = (
+        f"Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\n"
+        "Please select your preferred language:\n"
+        "कृपया आपली भाषा निवडा / कृपया अपनी भाषा चुनें:"
     )
     await send_whatsapp_buttons(
         phone,
-        welcome_msg,
+        lang_welcome,
         [
-            {"id": "req_2bhk", "title": "2 BHK"},
-            {"id": "req_2_5bhk", "title": "2.5 BHK"},
-            {"id": "req_3bhk", "title": "3 BHK"},
+            {"id": "lang_en", "title": "English"},
+            {"id": "lang_mr", "title": "मराठी"},
+            {"id": "lang_hi", "title": "हिंदी"},
         ],
     )
 
@@ -372,9 +435,9 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
     if lead_phone:
         await send_whatsapp_text(
             lead_phone,
-            f"नमस्कार *{lead_name}*! 🙏\n*AVISHA by WER1 Group* च्या जाहिरातीवर चौकशी केल्याबद्दल धन्यवाद.\n\nखाली प्रोजेक्टचे E-Brochure पाठवले आहे. आमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.",
+            f"Thank you for inquiring about *AVISHA by WER1 Group*, *{lead_name}*! 🙏\n\nWe have shared the project E-Brochure below. Our sales executive will connect with you shortly.",
         )
-        await send_brochure(lead_phone, lead_name)
+        await send_brochure(lead_phone, "en")
 
 
 # ---------------------------------------------------------
@@ -617,7 +680,7 @@ async def crm_dashboard():
 
     container.innerHTML = filtered.map(l => {
       const cleanPhone = (l.phone || "").replace(/\\D/g, "");
-      const waMsg = encodeURIComponent(`नमस्कार ${l.name}, AVISHA by WER1 Group मधून बोलत आहोत.`);
+      const waMsg = encodeURIComponent(`Hello ${l.name}, reaching out from AVISHA by WER1 Group.`);
       const optionsHtml = statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("");
 
       return `
