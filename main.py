@@ -256,14 +256,10 @@ async def handle_message(msg: dict, profile_name: str) -> None:
             )
             await send_text(
                 sender,
-                "📞 *Callback Request Registered!*
-"
-                "Amche Senior Sales Executive tumchya number var lavkarach contact kartil.
-"
-                "Direct Sales Enquiry: *7350004455* / *8975462525*"
-            )
-
-
+                "📞 *Callback Request Registered!*\n\n"
+     "Aamche sales executive tumhala lavkarach contact kartil.\n"
+     "• *Direct Sales Enquiry:* 7838804455 / 9373962525"
+ )
 @app.get("/")
 async def health_check():
     return {"status": "running", "project": "AVISHA WhatsApp Bot"}
