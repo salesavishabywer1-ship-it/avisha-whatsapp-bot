@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import os
+import re
 from collections import defaultdict, deque
 from pathlib import Path
 from dotenv import load_dotenv
@@ -32,6 +33,19 @@ PROCESSED_IDS: deque[str] = deque(maxlen=1000)
 USER_STATE: dict[str, dict] = defaultdict(dict)
 USER_HISTORY: dict[str, deque[types.Content]] = defaultdict(lambda: deque(maxlen=6))
 
+MARATHI_KEYWORDS = {
+    "marathi", "namaskar", "mahiti", "kimmat", "bhav", "kitti", "kiti",
+    "kuthe", "kuthay", "pahije", "sang", "sanga", "bol", "bola", "flat",
+    "bhet", "kadhi", "sakali", "sandhyakali", "udya", "aaj", "ravivar", "shanivar"
+}
+
+
+def detect_marathi(text: str) -> bool:
+    if re.search(r"[\u0900-\u097F]", text):
+        return True
+    words = set(re.findall(r"[a-zA-Z]+", text.lower()))
+    return bool(words & MARATHI_KEYWORDS)
+
 
 def verify_signature(raw_body: bytes, signature: str | None) -> bool:
     if not signature or not signature.startswith("sha256="):
@@ -52,7 +66,12 @@ async def send_text(to: str, body: str) -> None:
     await send_wa({"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": body[:4000]}})
 
 
-async def send_brochure(to: str, filename: str = "Avisha_WER1_Group_Brochure.pdf") -> None:
+async def send_brochure(to: str, is_mr: bool = False, filename: str = "Avisha_WER1_Group_Brochure.pdf") -> None:
+    caption = (
+        "📄 *AVISHA – WER1 Group* अधिकृत प्रोजेक्ट ब्रोशर (2, 2.5 आणि 3 BHK घरे, चिंचवड)."
+        if is_mr else
+        "📄 *AVISHA – WER1 Group* Official Project Brochure (2, 2.5 & 3 BHK Residences, Chinchwad)."
+    )
     await send_wa({
         "messaging_product": "whatsapp",
         "to": to,
@@ -60,7 +79,7 @@ async def send_brochure(to: str, filename: str = "Avisha_WER1_Group_Brochure.pdf
         "document": {
             "link": BROCHURE_URL,
             "filename": filename,
-            "caption": "📄 *AVISHA – WER1 Group* Official Project Brochure (2, 2.5 & 3 BHK Residences, Chinchwad)."
+            "caption": caption,
         }
     })
 
@@ -110,18 +129,24 @@ async def save_lead_to_sheet(
         print(f"Google Sheet Sync Error: {exc}")
 
 
-async def ask_gemini_smart(sender: str, question: str) -> tuple[str, bool]:
+async def ask_gemini_smart(sender: str, question: str, is_mr: bool) -> tuple[str, bool]:
     history = USER_HISTORY[sender]
     history.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
+
+    lang_instruction = (
+        "Reply in polite, clear Marathi (Devanagari script if the user used Devanagari, or natural Marathi)."
+        if is_mr else
+        "Reply in professional, polite English by default. Switch to Marathi ONLY if the user's message is clearly in Marathi."
+    )
 
     system_rules = f"""
     {PROJECT_CONTEXT}
 
     Rules:
-    1. Mirror the user's exact language and script (Devanagari Marathi -> Devanagari Marathi, Romanized Marathi -> Romanized Marathi, Hinglish -> Hinglish, English -> English).
-    2. Keep replies concise (3-4 lines max) and use WhatsApp *bold* formatting. Never use # headings.
-    3. Answer ONLY using the project details provided above.
-    4. If asked about exact flat pricing/cost sheet, final discount, negotiation, custom payment plans, or anything NOT listed above, reply politely that our Senior Sales Manager will share the best deal and exact cost sheet, and append [HANDOFF] at the very end.
+1. {lang_instruction}
+2. Keep replies concise (3-4 lines max) and use WhatsApp *bold* formatting. Never use # headings.
+3. Answer ONLY using the project details provided above.
+4. If asked about exact flat pricing/cost sheet, final discount, negotiation, custom payment plans, or anything NOT listed above, reply politely that our Senior Sales Manager will share the best deal and exact cost sheet, and append [HANDOFF] at the very end.
     """
 
     try:
@@ -141,7 +166,12 @@ async def ask_gemini_smart(sender: str, question: str) -> tuple[str, bool]:
         history.append(types.Content(role="model", parts=[types.Part.from_text(text=clean_reply)]))
         return clean_reply, needs_handoff
     except Exception:
-        return "Ya babtit amche sales executive (7350004455 / 8975462525) tumhala lavkarach mahiti detil.", True
+        fallback = (
+            "याबाबत आमचे सेल्स एक्झिक्युटिव्ह (7350004455 / 8975462525) तुम्हाला लवकरच सविस्तर माहिती देतील."
+            if is_mr else
+            "Our Sales Executive (7350004455 / 8975462525) will connect with you shortly with complete details."
+        )
+        return fallback, True
 
 
 async def handle_message(msg: dict, profile_name: str) -> None:
@@ -161,19 +191,42 @@ async def handle_message(msg: dict, profile_name: str) -> None:
         text = msg["text"]["body"].strip()
         lower = text.lower()
 
-        if lower in {"hi", "hello", "menu", "start", "info", "namaste", "brochure"}:
+        if detect_marathi(text):
+            state["lang"] = "mr"
+        elif "lang" not in state:
+            state["lang"] = "en"
+
+        is_mr = state.get("lang") == "mr"
+
+        if lower in {"hi", "hello", "menu", "start", "info", "namaste", "namaskar", "brochure", "नमस्कार", "माहिती"}:
+            saved_lang = "mr" if detect_marathi(text) else "en"
             state.clear()
+            state["lang"] = saved_lang
             USER_HISTORY[sender].clear()
-            await send_buttons(
-                sender,
-                "Namaste! 🙏 *AVISHA – WER1 Group* (Bhoir Colony, Chinchwad) madhe tumche swagat ahe."
-                "Tumhi konti configuration shodhata ahat? (Tumhi Marathi, Hinglish kinva English madhe kahi pan vicharu shakta)",
-                [
-                    ("req_2bhk", "2 BHK (619/640)"),
-                    ("req_25bhk", "2.5 BHK (805)"),
-                    ("req_3bhk", "3 BHK (983)"),
-                ],
-            )
+            is_mr = saved_lang == "mr"
+
+            if is_mr:
+                await send_buttons(
+                    sender,
+                    "नमस्कार! 🙏 *AVISHA – WER1 Group* (भोईर कॉलनी, चिंचवड) मध्ये आपले स्वागत आहे.\n\n"
+                    "आपण कोणती कॉन्फिगरेशन पाहत आहात? (तुम्ही मराठी किंवा इंग्लिशमध्ये काहीही विचारू शकता)",
+                    [
+                        ("req_2bhk", "2 BHK (619/640)"),
+                        ("req_25bhk", "2.5 BHK (805)"),
+                        ("req_3bhk", "3 BHK (983)"),
+                    ],
+                )
+            else:
+                await send_buttons(
+                    sender,
+                    "Welcome! 🙏 Thank you for connecting with *AVISHA – WER1 Group* (Bhoir Colony, Chinchwad).\n\n"
+                    "Which configuration are you looking for? (Feel free to ask any questions in English or Marathi)",
+                    [
+                        ("req_2bhk", "2 BHK (619/640)"),
+                        ("req_25bhk", "2.5 BHK (805)"),
+                        ("req_3bhk", "3 BHK (983)"),
+                    ],
+                )
         elif state.get("step") == "awaiting_visit_date":
             state["visit_date"] = text
             state["step"] = "done"
@@ -186,31 +239,41 @@ async def handle_message(msg: dict, profile_name: str) -> None:
                 temperature="Hot",
                 notes="Site Visit Booked via WhatsApp Bot",
             )
-            await send_text(
-                sender,
-     f"✅ *Site Visit Confirmed!*\n\n"
-     f"• *Project:* AVISHA – WER1 Group (Chinchwad)\n"
-     f"• *Configuration:* {state.get('req', 'Residence')}\n"
-     f"• *Preferred Slot:* {text}\n"
-     f"• *Location PIN:* https://maps.app.goo.gl/CU247RJP19PVSxeN8\n\n"
-     f"Aamche sales executive (7838804455 / 9373962525) tumhala lavkarach call kartil. Ajun kahi prashna asel tar nakki vichara!"
- )      
-        else:
-            reply, needs_handoff = await ask_gemini_smart(sender, text)
-            if needs_handoff:
-                await send_buttons(
+            if is_mr:
+                await send_text(
                     sender,
-                    reply,
-                    [
-                        ("talk_sales", "Request Call Back"),
-                        ("book_visit", "Book Site Visit"),
-                    ],
+                    f"✅ *साइट व्हिजिट कन्फर्म झाली आहे!*\n"
+                    f"• प्रोजेक्ट: *AVISHA – WER1 Group (चिंचवड)*\n"
+                    f"• कॉन्फिगरेशन: *{state.get('req', 'Residence')}*\n"
+                    f"• निवडलेली वेळ: *{text}*\n"
+                    f"• लोकेशन पिन: https://maps.app.goo.gl/Q247Rur1a5rikeUA6\n\n"
+                    f"आमचे सेल्स एक्झिक्युटिव्ह (7350004455 / 8975462525) तुम्हाला लवकरच कॉल करतील. अजून काही प्रश्न असल्यास नक्की विचारा!"
                 )
+            else:
+                await send_text(
+                    sender,
+                    f"✅ *Site Visit Confirmed!*\n"
+                    f"• Project: *AVISHA – WER1 Group (Chinchwad)*\n"
+                    f"• Configuration: *{state.get('req', 'Residence')}*\n"
+                    f"• Preferred Slot: *{text}*\n"
+                    f"• Location Pin: https://maps.app.goo.gl/Q247Rur1a5rikeUA6\n\n"
+                    f"Our Sales Executive (7350004455 / 8975462525) will call you shortly to coordinate. Please feel free to ask if you have any other questions!"
+                )
+        else:
+            reply, needs_handoff = await ask_gemini_smart(sender, text, is_mr)
+            if needs_handoff:
+                btns = (
+                    [("talk_sales", "कॉल बॅक विनंती"), ("book_visit", "साइट व्हिजिट बुक करा")]
+                    if is_mr else
+                    [("talk_sales", "Request Call Back"), ("book_visit", "Book Site Visit")]
+                )
+                await send_buttons(sender, reply, btns)
             else:
                 await send_text(sender, reply)
 
     elif msg_type == "interactive":
         btn_id = msg.get("interactive", {}).get("button_reply", {}).get("id", "")
+        is_mr = state.get("lang") == "mr"
 
         if btn_id.startswith("req_"):
             choice = {
@@ -227,23 +290,47 @@ async def handle_message(msg: dict, profile_name: str) -> None:
                 temperature="Warm",
                 notes="Brochure Requested via WhatsApp Bot",
             )
-            await send_text(sender, f"Great! *{choice}* sathi official brochure pathvat ahe...")
-            if BROCHURE_URL:
-                await send_brochure(sender)
-            await send_buttons(
-                sender,
-                "Brochure pahilyanantar tumhala site visit book karaychi ahe ka?",
-                [
-                    ("book_visit", "Book Site Visit"),
-                    ("ask_location", "Location & RERA"),
-                    ("talk_sales", "Cost Sheet / Call"),
-                ],
-            )
+            if is_mr:
+                await send_text(sender, f"उत्तम! *{choice}* साठी अधिकृत ब्रोशर पाठवत आहोत...")
+                if BROCHURE_URL:
+                    await send_brochure(sender, is_mr=True)
+                await send_buttons(
+                    sender,
+                    "ब्रोशर पाहिल्यानंतर तुम्हाला साइट व्हिजिट बुक करायची आहे का?",
+                    [
+                        ("book_visit", "साइट व्हिजिट बुक करा"),
+                        ("ask_location", "लोकेशन आणि RERA"),
+                        ("talk_sales", "कॉस्ट शीट / कॉल"),
+                    ],
+                )
+            else:
+                await send_text(sender, f"Great choice! Sharing the official brochure for *{choice}*...")
+                if BROCHURE_URL:
+                    await send_brochure(sender, is_mr=False)
+                await send_buttons(
+                    sender,
+                    "After reviewing the brochure, would you like to schedule a site visit?",
+                    [
+                        ("book_visit", "Book Site Visit"),
+                        ("ask_location", "Location & RERA"),
+                        ("talk_sales", "Cost Sheet / Call"),
+                    ],
+                )
         elif btn_id == "book_visit":
             state["step"] = "awaiting_visit_date"
-            await send_text(sender, "📅 Tumchi preferred *Date ani Time* reply kara (ud. *Ravivar sakali 11 vajta*):")
+            prompt_msg = (
+                "📅 कृपया तुमची सोयीस्कर *तारीख आणि वेळ* रिप्लाय करा (उदा. *रविवार सकाळी ११ वाजता*):"
+                if is_mr else
+                "📅 Please reply with your preferred *Date and Time* for the site visit (e.g., *Sunday at 11:00 AM*):"
+            )
+            await send_text(sender, prompt_msg)
         elif btn_id == "ask_location":
-            reply, _ = await ask_gemini_smart(sender, "Share exact location, connectivity, and MahaRERA details of Avisha.")
+            query = (
+                "Avisha प्रोजेक्टचे अचूक लोकेशन, कनेक्टिव्हिटी आणि MahaRERA तपशील सांगा."
+                if is_mr else
+                "Share exact location, connectivity, and MahaRERA details of Avisha."
+            )
+            reply, _ = await ask_gemini_smart(sender, query, is_mr)
             await send_text(sender, reply)
         elif btn_id == "talk_sales":
             await save_lead_to_sheet(
@@ -254,12 +341,22 @@ async def handle_message(msg: dict, profile_name: str) -> None:
                 temperature="Hot",
                 notes="Requested Cost Sheet / Sales Callback via WhatsApp Bot",
             )
-            await send_text(
-                sender,
-                "📞 *Callback Request Registered!*\n\n"
-     "Aamche sales executive tumhala lavkarach contact kartil.\n"
-     "• *Direct Sales Enquiry:* 7838804455 / 9373962525"
- )
+            if is_mr:
+                await send_text(
+                    sender,
+                    "📞 *कॉलबॅक विनंती नोंदवली गेली आहे!*\n"
+                    "आमचे सीनियर सेल्स एक्झिक्युटिव्ह तुमच्या नंबरवर लवकरच संपर्क साधतील.\n"
+                    "डायरेक्ट सेल्स चौकशी: *7350004455* / *8975462525*"
+                )
+            else:
+                await send_text(
+                    sender,
+                    "📞 *Callback Request Registered!*\n"
+                    "Our Senior Sales Executive will reach out to you shortly with the cost sheet and details.\n"
+                    "Direct Sales Enquiry: *7350004455* / *8975462525*"
+                )
+
+
 @app.get("/")
 async def health_check():
     return {"status": "running", "project": "AVISHA WhatsApp Bot"}
