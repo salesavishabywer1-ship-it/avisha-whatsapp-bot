@@ -1,391 +1,691 @@
-import hashlib
-import hmac
 import os
 import re
-from collections import defaultdict, deque
-from pathlib import Path
-from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
-from google import genai
-from google.genai import types
+import json
 import httpx
+from datetime import datetime
+from fastapi import FastAPI, Request, Query
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-load_dotenv()
-app = FastAPI()
+app = FastAPI(title="AVISHA WhatsApp Bot & CRM")
 
+# Environment Variables
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
-APP_SECRET = os.getenv("APP_SECRET", "")
-VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_bot_2026")
-BROCHURE_URL = os.getenv("BROCHURE_URL", "")
-GOOGLE_SHEET_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
-GRAPH_URL = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_verify_2026")
+GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
+BROCHURE_PDF_URL = os.getenv("BROCHURE_PDF_URL", "")
+CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha2026")
 
-gemini_client = genai.Client()
-
-CONTEXT_FILE = Path(__file__).parent / "project_info.md"
-PROJECT_CONTEXT = CONTEXT_FILE.read_text(encoding="utf-8") if CONTEXT_FILE.exists() else (
-    "You are a helpful sales assistant for AVISHA (WER1 Group / Shreenath Bhavana Developers), Chinchwad, Pune."
-)
-
-PROCESSED_IDS: deque[str] = deque(maxlen=1000)
-USER_STATE: dict[str, dict] = defaultdict(dict)
-USER_HISTORY: dict[str, deque[types.Content]] = defaultdict(lambda: deque(maxlen=6))
-
-MARATHI_KEYWORDS = {
-    "marathi", "namaskar", "mahiti", "kimmat", "bhav", "kitti", "kiti",
-    "kuthe", "kuthay", "pahije", "sang", "sanga", "bol", "bola", "flat",
-    "bhet", "kadhi", "sakali", "sandhyakali", "udya", "aaj", "ravivar", "shanivar"
-}
+# In-memory user session store
+user_sessions = {}
 
 
-def detect_marathi(text: str) -> bool:
-    if re.search(r"[\u0900-\u097F]", text):
-        return True
-    words = set(re.findall(r"[a-zA-Z]+", text.lower()))
-    return bool(words & MARATHI_KEYWORDS)
-
-
-def verify_signature(raw_body: bytes, signature: str | None) -> bool:
-    if not signature or not signature.startswith("sha256="):
-        return False
-    expected = hmac.new(APP_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature.removeprefix("sha256="))
-
-
-async def send_wa(payload: dict) -> None:
-    headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"}
+# ---------------------------------------------------------
+# HELPER FUNCTIONS: WHATSAPP & GOOGLE SHEET SYNC
+# ---------------------------------------------------------
+async def send_whatsapp_text(to_phone: str, text: str):
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+        return
+    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to_phone,
+        "type": "text",
+        "text": {"body": text},
+    }
     async with httpx.AsyncClient(timeout=15.0) as client:
-        res = await client.post(GRAPH_URL, headers=headers, json=payload)
-        if res.status_code >= 400:
-            print("Meta Error:", res.text)
+        await client.post(url, headers=headers, json=payload)
 
 
-async def send_text(to: str, body: str) -> None:
-    await send_wa({"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": body[:4000]}})
-
-
-async def send_brochure(to: str, is_mr: bool = False, filename: str = "Avisha_WER1_Group_Brochure.pdf") -> None:
-    caption = (
-        "📄 *AVISHA – WER1 Group* अधिकृत प्रोजेक्ट ब्रोशर (2, 2.5 आणि 3 BHK घरे, चिंचवड)."
-        if is_mr else
-        "📄 *AVISHA – WER1 Group* Official Project Brochure (2, 2.5 & 3 BHK Residences, Chinchwad)."
-    )
-    await send_wa({
+async def send_whatsapp_buttons(to_phone: str, body_text: str, buttons: list):
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+        return
+    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    btn_payload = [
+        {"type": "reply", "reply": {"id": b["id"], "title": b["title"][:20]}}
+        for b in buttons[:3]
+    ]
+    payload = {
         "messaging_product": "whatsapp",
-        "to": to,
-        "type": "document",
-        "document": {
-            "link": BROCHURE_URL,
-            "filename": filename,
-            "caption": caption,
-        }
-    })
-
-
-async def send_buttons(to: str, body_text: str, buttons: list[tuple[str, str]]) -> None:
-    await send_wa({
-        "messaging_product": "whatsapp",
-        "to": to,
+        "to": to_phone,
         "type": "interactive",
         "interactive": {
             "type": "button",
             "body": {"text": body_text},
-            "action": {
-                "buttons": [
-                    {"type": "reply", "reply": {"id": btn_id, "title": title[:20]}}
-                    for btn_id, title in buttons[:3]
-                ]
-            }
-        }
-    })
-
-
-async def save_lead_to_sheet(
-    phone: str,
-    name: str = "WhatsApp Lead",
-    requirement: str = "-",
-    visit_date: str = "-",
-    lead_status: str = "New Lead",
-    temperature: str = "Warm",
-    notes: str = "",
-) -> None:
-    if not GOOGLE_SHEET_URL:
-        return
-    payload = {
-        "phone": phone,
-        "name": name,
-        "requirement": requirement,
-        "visit_date": visit_date,
-        "lead_status": lead_status,
-        "temperature": temperature,
-        "notes": notes,
+            "action": {"buttons": btn_payload},
+        },
     }
-    try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            await client.post(GOOGLE_SHEET_URL, json=payload)
-    except Exception as exc:
-        print(f"Google Sheet Sync Error: {exc}")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        await client.post(url, headers=headers, json=payload)
 
 
-async def ask_gemini_smart(sender: str, question: str, is_mr: bool) -> tuple[str, bool]:
-    history = USER_HISTORY[sender]
-    history.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
-
-    lang_instruction = (
-        "Reply in polite, clear Marathi (Devanagari script if the user used Devanagari, or natural Marathi)."
-        if is_mr else
-        "Reply in professional, polite English by default. Switch to Marathi ONLY if the user's message is clearly in Marathi."
-    )
-
-    system_rules = f"""
-    {PROJECT_CONTEXT}
-
-    Rules:
-1. {lang_instruction}
-2. Keep replies concise (3-4 lines max) and use WhatsApp *bold* formatting. Never use # headings.
-3. Answer ONLY using the project details provided above.
-4. If asked about exact flat pricing/cost sheet, final discount, negotiation, custom payment plans, or anything NOT listed above, reply politely that our Senior Sales Manager will share the best deal and exact cost sheet, and append [HANDOFF] at the very end.
-    """
-
-    try:
-        res = await gemini_client.aio.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=list(history),
-            config=types.GenerateContentConfig(
-                system_instruction=system_rules,
-                temperature=0.2,
-                max_output_tokens=300,
-            ),
-        )
-        raw_reply = (res.text or "").strip()
-        needs_handoff = "[HANDOFF]" in raw_reply
-        clean_reply = raw_reply.replace("[HANDOFF]", "").strip()
-
-        history.append(types.Content(role="model", parts=[types.Part.from_text(text=clean_reply)]))
-        return clean_reply, needs_handoff
-    except Exception:
-        fallback = (
-            "याबाबत आमचे सेल्स एक्झिक्युटिव्ह (7350004455 / 8975462525) तुम्हाला लवकरच सविस्तर माहिती देतील."
-            if is_mr else
-            "Our Sales Executive (7350004455 / 8975462525) will connect with you shortly with complete details."
-        )
-        return fallback, True
-
-
-async def handle_message(msg: dict, profile_name: str) -> None:
-    msg_id = msg.get("id", "")
-    if msg_id in PROCESSED_IDS:
+async def send_brochure(to_phone: str, customer_name: str = "Sir/Madam"):
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
-    PROCESSED_IDS.append(msg_id)
+    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "Content-Type": "application/json",
+    }
 
-    sender = msg.get("from")
-    if not sender:
-        return
-
-    msg_type = msg.get("type")
-    state = USER_STATE[sender]
-
-    if msg_type == "text":
-        text = msg["text"]["body"].strip()
-        lower = text.lower()
-
-        if detect_marathi(text):
-            state["lang"] = "mr"
-        elif "lang" not in state:
-            state["lang"] = "en"
-
-        is_mr = state.get("lang") == "mr"
-
-        if lower in {"hi", "hello", "menu", "start", "info", "namaste", "namaskar", "brochure", "नमस्कार", "माहिती"}:
-            saved_lang = "mr" if detect_marathi(text) else "en"
-            state.clear()
-            state["lang"] = saved_lang
-            USER_HISTORY[sender].clear()
-            is_mr = saved_lang == "mr"
-
-            if is_mr:
-                await send_buttons(
-                    sender,
-                    "नमस्कार! 🙏 *AVISHA – WER1 Group* (भोईर कॉलनी, चिंचवड) मध्ये आपले स्वागत आहे.\n\n"
-                    "आपण कोणती कॉन्फिगरेशन पाहत आहात? (तुम्ही मराठी किंवा इंग्लिशमध्ये काहीही विचारू शकता)",
-                    [
-                        ("req_2bhk", "2 BHK (619/640)"),
-                        ("req_25bhk", "2.5 BHK (805)"),
-                        ("req_3bhk", "3 BHK (983)"),
-                    ],
+    if BROCHURE_PDF_URL and BROCHURE_PDF_URL.startswith("http"):
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to_phone,
+            "type": "document",
+            "document": {
+                "link": BROCHURE_PDF_URL,
+                "caption": "AVISHA by WER1 Group - Official E-Brochure & Floor Plans",
+                "filename": "AVISHA_Project_Brochure.pdf",
+            },
+        }
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                await send_whatsapp_text(
+                    to_phone,
+                    f"📄 *AVISHA Project E-Brochure:*\n{BROCHURE_PDF_URL}\n\nकधीही साइट व्हिजिट किंवा किंमतीच्या माहितीसाठी मला येथे मेसेज करा.",
                 )
-            else:
-                await send_buttons(
-                    sender,
-                    "Welcome! 🙏 Thank you for connecting with *AVISHA – WER1 Group* (Bhoir Colony, Chinchwad).\n\n"
-                    "Which configuration are you looking for? (Feel free to ask any questions in English or Marathi)",
-                    [
-                        ("req_2bhk", "2 BHK (619/640)"),
-                        ("req_25bhk", "2.5 BHK (805)"),
-                        ("req_3bhk", "3 BHK (983)"),
-                    ],
-                )
-        elif state.get("step") == "awaiting_visit_date":
-            state["visit_date"] = text
-            state["step"] = "done"
-            await save_lead_to_sheet(
-                phone=sender,
-                name=profile_name,
-                requirement=state.get("req", "-"),
-                visit_date=text,
-                lead_status="Interested",
-                temperature="Hot",
-                notes="Site Visit Booked via WhatsApp Bot",
-            )
-            if is_mr:
-                await send_text(
-                    sender,
-                    f"✅ *साइट व्हिजिट कन्फर्म झाली आहे!*\n"
-                    f"• प्रोजेक्ट: *AVISHA – WER1 Group (चिंचवड)*\n"
-                    f"• कॉन्फिगरेशन: *{state.get('req', 'Residence')}*\n"
-                    f"• निवडलेली वेळ: *{text}*\n"
-                    f"• लोकेशन पिन: https://maps.app.goo.gl/Q247Rur1a5rikeUA6\n\n"
-                    f"आमचे सेल्स एक्झिक्युटिव्ह (7350004455 / 8975462525) तुम्हाला लवकरच कॉल करतील. अजून काही प्रश्न असल्यास नक्की विचारा!"
-                )
-            else:
-                await send_text(
-                    sender,
-                    f"✅ *Site Visit Confirmed!*\n"
-                    f"• Project: *AVISHA – WER1 Group (Chinchwad)*\n"
-                    f"• Configuration: *{state.get('req', 'Residence')}*\n"
-                    f"• Preferred Slot: *{text}*\n"
-                    f"• Location Pin: https://maps.app.goo.gl/Q247Rur1a5rikeUA6\n\n"
-                    f"Our Sales Executive (7350004455 / 8975462525) will call you shortly to coordinate. Please feel free to ask if you have any other questions!"
-                )
-        else:
-            reply, needs_handoff = await ask_gemini_smart(sender, text, is_mr)
-            if needs_handoff:
-                btns = (
-                    [("talk_sales", "कॉल बॅक विनंती"), ("book_visit", "साइट व्हिजिट बुक करा")]
-                    if is_mr else
-                    [("talk_sales", "Request Call Back"), ("book_visit", "Book Site Visit")]
-                )
-                await send_buttons(sender, reply, btns)
-            else:
-                await send_text(sender, reply)
-
-    elif msg_type == "interactive":
-        btn_id = msg.get("interactive", {}).get("button_reply", {}).get("id", "")
-        is_mr = state.get("lang") == "mr"
-
-        if btn_id.startswith("req_"):
-            choice = {
-                "req_2bhk": "2 BHK (619 / 640 sq.ft)",
-                "req_25bhk": "2.5 BHK (805 sq.ft)",
-                "req_3bhk": "3 BHK (983 sq.ft)",
-            }[btn_id]
-            state["req"] = choice
-            await save_lead_to_sheet(
-                phone=sender,
-                name=profile_name,
-                requirement=choice,
-                lead_status="New Lead",
-                temperature="Warm",
-                notes="Brochure Requested via WhatsApp Bot",
-            )
-            if is_mr:
-                await send_text(sender, f"उत्तम! *{choice}* साठी अधिकृत ब्रोशर पाठवत आहोत...")
-                if BROCHURE_URL:
-                    await send_brochure(sender, is_mr=True)
-                await send_buttons(
-                    sender,
-                    "ब्रोशर पाहिल्यानंतर तुम्हाला साइट व्हिजिट बुक करायची आहे का?",
-                    [
-                        ("book_visit", "साइट व्हिजिट बुक करा"),
-                        ("ask_location", "लोकेशन आणि RERA"),
-                        ("talk_sales", "कॉस्ट शीट / कॉल"),
-                    ],
-                )
-            else:
-                await send_text(sender, f"Great choice! Sharing the official brochure for *{choice}*...")
-                if BROCHURE_URL:
-                    await send_brochure(sender, is_mr=False)
-                await send_buttons(
-                    sender,
-                    "After reviewing the brochure, would you like to schedule a site visit?",
-                    [
-                        ("book_visit", "Book Site Visit"),
-                        ("ask_location", "Location & RERA"),
-                        ("talk_sales", "Cost Sheet / Call"),
-                    ],
-                )
-        elif btn_id == "book_visit":
-            state["step"] = "awaiting_visit_date"
-            prompt_msg = (
-                "📅 कृपया तुमची सोयीस्कर *तारीख आणि वेळ* रिप्लाय करा (उदा. *रविवार सकाळी ११ वाजता*):"
-                if is_mr else
-                "📅 Please reply with your preferred *Date and Time* for the site visit (e.g., *Sunday at 11:00 AM*):"
-            )
-            await send_text(sender, prompt_msg)
-        elif btn_id == "ask_location":
-            query = (
-                "Avisha प्रोजेक्टचे अचूक लोकेशन, कनेक्टिव्हिटी आणि MahaRERA तपशील सांगा."
-                if is_mr else
-                "Share exact location, connectivity, and MahaRERA details of Avisha."
-            )
-            reply, _ = await ask_gemini_smart(sender, query, is_mr)
-            await send_text(sender, reply)
-        elif btn_id == "talk_sales":
-            await save_lead_to_sheet(
-                phone=sender,
-                name=profile_name,
-                requirement=state.get("req", "-"),
-                lead_status="Interested",
-                temperature="Hot",
-                notes="Requested Cost Sheet / Sales Callback via WhatsApp Bot",
-            )
-            if is_mr:
-                await send_text(
-                    sender,
-                    "📞 *कॉलबॅक विनंती नोंदवली गेली आहे!*\n"
-                    "आमचे सीनियर सेल्स एक्झिक्युटिव्ह तुमच्या नंबरवर लवकरच संपर्क साधतील.\n"
-                    "डायरेक्ट सेल्स चौकशी: *7350004455* / *8975462525*"
-                )
-            else:
-                await send_text(
-                    sender,
-                    "📞 *Callback Request Registered!*\n"
-                    "Our Senior Sales Executive will reach out to you shortly with the cost sheet and details.\n"
-                    "Direct Sales Enquiry: *7350004455* / *8975462525*"
-                )
+    else:
+        await send_whatsapp_text(
+            to_phone,
+            "📄 *AVISHA by WER1 Group* चे E-Brochure लवकरच आपल्या या नंबरवर शेअर केले जाईल. अधिक माहितीसाठी आमची सेल्स टीम आपल्याशी संपर्क साधेल.",
+        )
 
 
+async def sync_lead_to_sheet(payload: dict):
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return {"status": "no_url"}
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        resp = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json=payload)
+        try:
+            return resp.json()
+        except Exception:
+            return {"status": "ok"}
+
+
+async def fetch_leads_from_sheet():
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return []
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        resp = await client.get(GOOGLE_SHEET_WEBHOOK_URL)
+        try:
+            data = resp.json()
+            return data.get("leads", [])
+        except Exception:
+            return []
+
+
+# ---------------------------------------------------------
+# 1. HEALTH CHECK
+# ---------------------------------------------------------
 @app.get("/")
-async def health_check():
-    return {"status": "running", "project": "AVISHA WhatsApp Bot"}
+async def home():
+    return {
+        "status": "running",
+        "project": "AVISHA by WER1 Group",
+        "crm_url": "/crm",
+        "meta_webhook": "/meta-leads",
+        "whatsapp_webhook": "/webhook",
+    }
 
 
+# ---------------------------------------------------------
+# 2. WHATSAPP CLOUD API WEBHOOK
+# ---------------------------------------------------------
 @app.get("/webhook")
-async def verify_webhook(
-    hub_mode: str = Query(default="", alias="hub.mode"),
-    hub_verify_token: str = Query(default="", alias="hub.verify_token"),
-    hub_challenge: str = Query(default="", alias="hub.challenge"),
+async def verify_whatsapp_webhook(
+    hub_mode: str = Query(None, alias="hub.mode"),
+    hub_verify_token: str = Query(None, alias="hub.verify_token"),
+    hub_challenge: str = Query(None, alias="hub.challenge"),
 ):
-    if hub_mode == "subscribe" and hmac.compare_digest(hub_verify_token, VERIFY_TOKEN):
-        return PlainTextResponse(content=hub_challenge, status_code=200)
-    raise HTTPException(status_code=403, detail="Invalid token")
+    if hub_mode == "subscribe" and hub_verify_token == VERIFY_TOKEN:
+        return PlainTextResponse(content=hub_challenge or "", status_code=200)
+    return PlainTextResponse(content="Verification failed", status_code=403)
 
 
 @app.post("/webhook")
-async def webhook(request: Request, background_tasks: BackgroundTasks):
-    raw = await request.body()
-    if not verify_signature(raw, request.headers.get("X-Hub-Signature-256")):
-        raise HTTPException(status_code=401, detail="Invalid signature")
-
+async def handle_whatsapp_message(request: Request):
     data = await request.json()
-    for entry in data.get("entry", []):
-        for change in entry.get("changes", []):
-            value = change.get("value", {})
-            contacts = value.get("contacts", [])
-            profile_name = contacts[0].get("profile", {}).get("name", "WhatsApp Lead") if contacts else "WhatsApp Lead"
+    try:
+        entries = data.get("entry", [])
+        for entry in entries:
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                messages = value.get("messages", [])
+                contacts = value.get("contacts", [])
+                profile_name = (
+                    contacts[0].get("profile", {}).get("name", "WhatsApp Lead")
+                    if contacts
+                    else "WhatsApp Lead"
+                )
 
-            for msg in value.get("messages", []):
-                background_tasks.add_task(handle_message, msg, profile_name)
-    return {"status": "ok"}
+                for msg in messages:
+                    from_phone = msg.get("from", "")
+                    msg_type = msg.get("type", "")
+                    text_body = ""
+                    button_id = ""
+
+                    if msg_type == "text":
+                        text_body = msg.get("text", {}).get("body", "").strip()
+                    elif msg_type == "interactive":
+                        interactive = msg.get("interactive", {})
+                        if interactive.get("type") == "button_reply":
+                            button_id = interactive.get("button_reply", {}).get("id", "")
+                            text_body = interactive.get("button_reply", {}).get("title", "")
+
+                    await process_bot_conversation(from_phone, profile_name, text_body, button_id)
+    except Exception as e:
+        print("Webhook Error:", e)
+
+    return JSONResponse(content={"status": "received"}, status_code=200)
+
+
+async def process_bot_conversation(phone: str, name: str, text: str, button_id: str):
+    session = user_sessions.get(phone, {"step": "start", "name": name, "req": "-"})
+    lower_text = text.lower()
+
+    # Check BHK selection
+    if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(
+        k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]
+    ):
+        if "2.5" in lower_text or button_id == "req_2_5bhk":
+            req = "2.5 BHK"
+        elif "3" in lower_text or button_id == "req_3bhk":
+            req = "3 BHK"
+        else:
+            req = "2 BHK"
+
+        session["req"] = req
+        session["step"] = "asked_visit"
+        user_sessions[phone] = session
+
+        await sync_lead_to_sheet(
+            {
+                "action": "upsert",
+                "name": session["name"],
+                "phone": phone,
+                "requirement": req,
+                "source": "WhatsApp Bot",
+                "lead_status": "New Lead",
+            }
+        )
+
+        await send_brochure(phone, session["name"])
+        await send_whatsapp_buttons(
+            phone,
+            f"धन्यवाद *{session['name']}*! 🙏\nआपली *{req}* ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) कधी करायला आवडेल?",
+            [
+                {"id": "visit_weekend", "title": "या वीकेंडला"},
+                {"id": "visit_tomorrow", "title": "उद्या"},
+                {"id": "call_me", "title": "कॉल करा"},
+            ],
+        )
+        return
+
+    # Check Brochure request
+    if "brochure" in lower_text or "pdf" in lower_text or button_id == "get_brochure":
+        await sync_lead_to_sheet(
+            {
+                "action": "upsert",
+                "name": session["name"],
+                "phone": phone,
+                "source": "WhatsApp Bot",
+                "notes": "Requested Brochure",
+            }
+        )
+        await send_brochure(phone, session["name"])
+        return
+
+    # Check Site Visit / Callback response
+    if button_id in ["visit_weekend", "visit_tomorrow", "call_me"] or session.get("step") == "asked_visit":
+        visit_note = text if text else "Requested Callback"
+        status = "Site Visit Scheduled" if "visit" in button_id or "उद्या" in text or "वीकेंड" in text else "Contacted"
+
+        await sync_lead_to_sheet(
+            {
+                "action": "upsert",
+                "name": session["name"],
+                "phone": phone,
+                "requirement": session.get("req", "-"),
+                "visit_date": visit_note,
+                "lead_status": status,
+                "notes": f"Customer reply: {visit_note}",
+            }
+        )
+        session["step"] = "completed"
+        user_sessions[phone] = session
+
+        await send_whatsapp_text(
+            phone,
+            f"✅ आपली नोंद पूर्ण झाली आहे (*{visit_note}*).\n\nआमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.\n📍 *AVISHA by WER1 Group*",
+        )
+        return
+
+    # Default Welcome Message
+    session["step"] = "asked_bhk"
+    user_sessions[phone] = session
+
+    await sync_lead_to_sheet(
+        {
+            "action": "upsert",
+            "name": name,
+            "phone": phone,
+            "source": "WhatsApp Bot",
+            "lead_status": "New Lead",
+        }
+    )
+
+    welcome_msg = (
+        f"नमस्कार *{name}*! 🙏\n"
+        "*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे.\n\n"
+        "आपण कोणत्या फ्लॅट कॉन्फिगरेशनसाठी पाहत आहात? खालीलपैकी एक पर्याय निवडा:"
+    )
+    await send_whatsapp_buttons(
+        phone,
+        welcome_msg,
+        [
+            {"id": "req_2bhk", "title": "2 BHK"},
+            {"id": "req_2_5bhk", "title": "2.5 BHK"},
+            {"id": "req_3bhk", "title": "3 BHK"},
+        ],
+    )
+
+
+# ---------------------------------------------------------
+# 3. META ADS INSTANT LEAD FORMS WEBHOOK (/meta-leads)
+# ---------------------------------------------------------
+@app.get("/meta-leads")
+async def verify_meta_ads_webhook(
+    hub_mode: str = Query(None, alias="hub.mode"),
+    hub_verify_token: str = Query(None, alias="hub.verify_token"),
+    hub_challenge: str = Query(None, alias="hub.challenge"),
+):
+    if hub_mode == "subscribe" and hub_verify_token == VERIFY_TOKEN:
+        return PlainTextResponse(content=hub_challenge or "", status_code=200)
+    return PlainTextResponse(content="Verification failed", status_code=403)
+
+
+@app.post("/meta-leads")
+async def handle_meta_ads_lead(request: Request):
+    body = await request.json()
+    try:
+        for entry in body.get("entry", []):
+            for change in entry.get("changes", []):
+                if change.get("field") == "leadgen":
+                    value = change.get("value", {})
+                    leadgen_id = value.get("leadgen_id")
+                    if leadgen_id and WHATSAPP_TOKEN:
+                        await fetch_and_process_meta_lead(leadgen_id)
+    except Exception as e:
+        print("Meta Lead Webhook Error:", e)
+
+    return JSONResponse(content={"status": "ok"}, status_code=200)
+
+
+async def fetch_and_process_meta_lead(leadgen_id: str):
+    url = f"https://graph.facebook.com/v21.0/{leadgen_id}?access_token={WHATSAPP_TOKEN}"
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return
+        data = resp.json()
+
+    field_data = data.get("field_data", [])
+    lead_name = "Meta Ad Lead"
+    lead_phone = ""
+    lead_req = "-"
+
+    for item in field_data:
+        fname = item.get("name", "").lower()
+        fval = item.get("values", [""])[0]
+        if "name" in fname:
+            lead_name = fval
+        elif "phone" in fname or "mobile" in fname or "number" in fname:
+            lead_phone = re.sub(r"\D", "", fval)
+        elif "bhk" in fname or "flat" in fname or "configuration" in fname or "requirement" in fname:
+            lead_req = fval
+
+    if len(lead_phone) == 10:
+        lead_phone = "91" + lead_phone
+
+    await sync_lead_to_sheet(
+        {
+            "action": "upsert",
+            "name": lead_name,
+            "phone": lead_phone,
+            "requirement": lead_req,
+            "source": "Meta Lead Ad",
+            "lead_status": "New Lead",
+            "notes": f"Lead ID: {leadgen_id}",
+        }
+    )
+
+    if lead_phone:
+        await send_whatsapp_text(
+            lead_phone,
+            f"नमस्कार *{lead_name}*! 🙏\n*AVISHA by WER1 Group* च्या जाहिरातीवर चौकशी केल्याबद्दल धन्यवाद.\n\nखाली प्रोजेक्टचे E-Brochure पाठवले आहे. आमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.",
+        )
+        await send_brochure(lead_phone, lead_name)
+
+
+# ---------------------------------------------------------
+# 4. CUSTOM WEB APP CRM API & UI (/crm)
+# ---------------------------------------------------------
+@app.get("/api/leads")
+async def api_get_leads(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    leads = await fetch_leads_from_sheet()
+    return {"leads": leads}
+
+
+@app.post("/api/leads/update")
+async def api_update_lead(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+
+    res = await sync_lead_to_sheet(
+        {
+            "action": "update_status",
+            "row": body.get("row"),
+            "status": body.get("status"),
+            "visit_date": body.get("visit_date"),
+            "notes": body.get("notes"),
+        }
+    )
+    return res
+
+
+@app.post("/api/leads/add")
+async def api_add_lead(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+
+    phone = re.sub(r"\D", "", body.get("phone", ""))
+    if len(phone) == 10:
+        phone = "91" + phone
+
+    res = await sync_lead_to_sheet(
+        {
+            "action": "upsert",
+            "name": body.get("name", "Walk-in / Call Lead"),
+            "phone": phone,
+            "requirement": body.get("requirement", "-"),
+            "source": body.get("source", "Manual CRM"),
+            "visit_date": body.get("visit_date", "-"),
+            "lead_status": body.get("status", "New Lead"),
+            "notes": body.get("notes", ""),
+        }
+    )
+    return res
+
+
+@app.get("/crm", response_class=HTMLResponse)
+async def crm_dashboard():
+    html_content = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AVISHA CRM | Sales & Leads</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans">
+
+  <!-- Login Screen -->
+  <div id="loginBox" class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white p-6 rounded-2xl shadow-lg w-full max-w-sm">
+      <h1 class="text-2xl font-bold text-slate-900">AVISHA CRM</h1>
+      <p class="text-sm text-slate-500 mb-4">WER1 Group — Sales Dashboard</p>
+      <input id="pwdInput" type="password" placeholder="Enter CRM Password"
+        class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+      <button onclick="login()" class="w-full bg-slate-900 text-white font-semibold py-2 rounded-lg hover:bg-slate-800">
+        Open CRM
+      </button>
+      <p id="loginErr" class="text-red-600 text-xs mt-2 hidden">Invalid password. Try again.</p>
+    </div>
+  </div>
+
+  <!-- Main CRM Dashboard -->
+  <div id="crmApp" class="hidden max-w-6xl mx-auto p-4 pb-20">
+    <!-- Top Header -->
+    <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white p-4 rounded-2xl shadow mb-4">
+      <div>
+        <h1 class="text-xl font-bold tracking-wide">AVISHA — Sales CRM</h1>
+        <p class="text-xs text-slate-300">Live Synced with Google Sheets & WhatsApp Bot</p>
+      </div>
+      <div class="flex gap-2">
+        <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-sm px-3 py-2 rounded-lg hover:bg-amber-400">
+          + Add Lead
+        </button>
+        <button onclick="loadLeads()" class="bg-slate-700 text-white text-sm px-3 py-2 rounded-lg hover:bg-slate-600">
+          Refresh
+        </button>
+      </div>
+    </div>
+
+    <!-- Stats Cards -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-slate-800">
+        <p class="text-xs text-slate-500">Total Leads</p>
+        <p id="statTotal" class="text-2xl font-bold">0</p>
+      </div>
+      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-blue-500">
+        <p class="text-xs text-slate-500">New Leads</p>
+        <p id="statNew" class="text-2xl font-bold text-blue-600">0</p>
+      </div>
+      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-amber-500">
+        <p class="text-xs text-slate-500">Site Visits</p>
+        <p id="statVisits" class="text-2xl font-bold text-amber-600">0</p>
+      </div>
+      <div class="bg-white p-3 rounded-xl shadow-sm border-l-4 border-emerald-500">
+        <p class="text-xs text-slate-500">Booked</p>
+        <p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p>
+      </div>
+    </div>
+
+    <!-- Filters -->
+    <div class="bg-white p-3 rounded-xl shadow-sm mb-4 flex flex-wrap gap-2">
+      <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..."
+        class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
+      <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm">
+        <option value="ALL">All Status</option>
+        <option value="New Lead">New Lead</option>
+        <option value="Contacted">Contacted</option>
+        <option value="Site Visit Scheduled">Site Visit Scheduled</option>
+        <option value="Site Visit Done">Site Visit Done</option>
+        <option value="Booked">Booked</option>
+        <option value="Not Interested">Not Interested</option>
+      </select>
+      <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-lg px-3 py-1.5 text-sm">
+        <option value="ALL">All BHK</option>
+        <option value="2 BHK">2 BHK</option>
+        <option value="2.5 BHK">2.5 BHK</option>
+        <option value="3 BHK">3 BHK</option>
+      </select>
+    </div>
+
+    <!-- Leads Container -->
+    <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+  </div>
+
+  <!-- Add Lead Modal -->
+  <div id="addModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl">
+      <h2 class="text-lg font-bold mb-3">Add New Walk-in / Call Lead</h2>
+      <div class="space-y-2.5 text-sm">
+        <input id="mName" type="text" placeholder="Customer Name" class="w-full border rounded-lg px-3 py-2" />
+        <input id="mPhone" type="tel" placeholder="Mobile Number (10 digits)" class="w-full border rounded-lg px-3 py-2" />
+        <select id="mReq" class="w-full border rounded-lg px-3 py-2">
+          <option value="2 BHK">2 BHK</option>
+          <option value="2.5 BHK">2.5 BHK</option>
+          <option value="3 BHK">3 BHK</option>
+          <option value="-">Not Decided</option>
+        </select>
+        <select id="mSource" class="w-full border rounded-lg px-3 py-2">
+          <option value="Site Walk-in">Site Walk-in</option>
+          <option value="Phone Call">Phone Call</option>
+          <option value="Channel Partner">Channel Partner</option>
+          <option value="Reference">Reference</option>
+        </select>
+        <input id="mVisit" type="text" placeholder="Visit Date (e.g. 20-Dec-2026)" class="w-full border rounded-lg px-3 py-2" />
+        <input id="mNotes" type="text" placeholder="Notes / Budget" class="w-full border rounded-lg px-3 py-2" />
+      </div>
+      <div class="flex justify-end gap-2 mt-4">
+        <button onclick="closeAddModal()" class="px-4 py-2 text-sm rounded-lg border">Cancel</button>
+        <button onclick="saveNewLead()" class="px-4 py-2 text-sm rounded-lg bg-slate-900 text-white font-semibold">Save Lead</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let crmPwd = localStorage.getItem("avisha_crm_pwd") || "";
+  let allLeads = [];
+
+  if (crmPwd) {
+    verifyAndStart(crmPwd);
+  }
+
+  function login() {
+    const val = document.getElementById("pwdInput").value.trim();
+    verifyAndStart(val);
+  }
+
+  async function verifyAndStart(pwd) {
+    const res = await fetch(`/api/leads?pwd=${encodeURIComponent(pwd)}`);
+    if (res.status === 200) {
+      crmPwd = pwd;
+      localStorage.setItem("avisha_crm_pwd", pwd);
+      document.getElementById("loginBox").classList.add("hidden");
+      document.getElementById("crmApp").classList.remove("hidden");
+      const data = await res.json();
+      allLeads = data.leads || [];
+      updateStats();
+      renderLeads();
+    } else {
+      document.getElementById("loginErr").classList.remove("hidden");
+    }
+  }
+
+  async function loadLeads() {
+    const res = await fetch(`/api/leads?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status === 200) {
+      const data = await res.json();
+      allLeads = data.leads || [];
+      updateStats();
+      renderLeads();
+    }
+  }
+
+  function updateStats() {
+    document.getElementById("statTotal").innerText = allLeads.length;
+    document.getElementById("statNew").innerText = allLeads.filter(l => l.status === "New Lead").length;
+    document.getElementById("statVisits").innerText = allLeads.filter(l => (l.status || "").includes("Site Visit")).length;
+    document.getElementById("statBooked").innerText = allLeads.filter(l => l.status === "Booked").length;
+  }
+
+  function renderLeads() {
+    const q = document.getElementById("searchInput").value.toLowerCase();
+    const st = document.getElementById("statusFilter").value;
+    const rq = document.getElementById("reqFilter").value;
+
+    const filtered = allLeads.filter(l => {
+      const matchText = (l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q);
+      const matchSt = st === "ALL" || l.status === st;
+      const matchRq = rq === "ALL" || (l.requirement || "").includes(rq);
+      return matchText && matchSt && matchRq;
+    });
+
+    const container = document.getElementById("leadsList");
+    if (!filtered.length) {
+      container.innerHTML = `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
+      return;
+    }
+
+    const statuses = ["New Lead", "Contacted", "Site Visit Scheduled", "Site Visit Done", "Booked", "Not Interested"];
+
+    container.innerHTML = filtered.map(l => {
+      const cleanPhone = (l.phone || "").replace(/\\D/g, "");
+      const waMsg = encodeURIComponent(`नमस्कार ${l.name}, AVISHA by WER1 Group मधून बोलत आहोत.`);
+      const optionsHtml = statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("");
+
+      return `
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex justify-between items-start gap-2">
+              <div>
+                <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600">${l.lead_id || ""} • ${l.source || "WhatsApp"}</span>
+                <h3 class="text-base font-bold text-slate-900 mt-1">${l.name || "Lead"}</h3>
+                <p class="text-xs text-slate-500">+${cleanPhone} • ${l.date || ""}</p>
+              </div>
+              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">${l.requirement || "-"}</span>
+            </div>
+
+            <div class="mt-2 text-xs text-slate-600 space-y-1">
+              <p><strong>Visit Date:</strong> ${l.visit_date || "-"}</p>
+              <p><strong>Notes:</strong> ${l.notes || "-"}</p>
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex gap-2">
+              <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">Call</a>
+              <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-emerald-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">WhatsApp</a>
+            </div>
+            <select onchange="updateStatus(${l.row}, this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-slate-50">
+              ${optionsHtml}
+            </select>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  async function updateStatus(row, newStatus) {
+    await fetch("/api/leads/update", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ pwd: crmPwd, row: row, status: newStatus })
+    });
+    const item = allLeads.find(x => x.row === row);
+    if (item) item.status = newStatus;
+    updateStats();
+  }
+
+  function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
+  function closeAddModal() { document.getElementById("addModal").classList.add("hidden"); }
+
+  async function saveNewLead() {
+    const payload = {
+      pwd: crmPwd,
+      name: document.getElementById("mName").value.trim(),
+      phone: document.getElementById("mPhone").value.trim(),
+      requirement: document.getElementById("mReq").value,
+      source: document.getElementById("mSource").value,
+      visit_date: document.getElementById("mVisit").value.trim(),
+      notes: document.getElementById("mNotes").value.trim()
+    };
+    if (!payload.phone) return alert("Please enter phone number");
+    await fetch("/api/leads/add", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)
+    });
+    closeAddModal();
+    loadLeads();
+  }
+</script>
+</body>
+</html>"""
+    return HTMLResponse(content=html_content)
