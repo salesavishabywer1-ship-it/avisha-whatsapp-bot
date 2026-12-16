@@ -779,6 +779,28 @@ async def api_update_lead(request: Request):
     return res
 
 
+@app.post("/api/leads/delete")
+async def api_delete_lead(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+
+    clean_phone = re.sub(r"\D", "", str(body.get("phone", "")))
+    if clean_phone in chat_threads:
+        del chat_threads[clean_phone]
+    if clean_phone in user_sessions:
+        del user_sessions[clean_phone]
+
+    res = await sync_lead_to_sheet(
+        {
+            "action": "delete",
+            "row": body.get("row"),
+            "phone": clean_phone,
+        }
+    )
+    return res
+
+
 @app.post("/api/leads/add")
 async def api_add_lead(request: Request):
     body = await request.json()
@@ -892,20 +914,20 @@ async def crm_dashboard():
           <p class="text-xs text-slate-500">Total Leads</p>
           <p id="statTotal" class="text-2xl font-bold">0</p>
         </div>
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
-          <p class="text-xs text-slate-500">🔥 Hot Leads</p>
+        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
+          <p class="text-xs text-rose-700 font-semibold">🔥 Hot Leads</p>
           <p id="statHot" class="text-2xl font-bold text-rose-600">0</p>
         </div>
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-blue-500">
-          <p class="text-xs text-slate-500">New Leads</p>
-          <p id="statNew" class="text-2xl font-bold text-blue-600">0</p>
+        <div class="bg-sky-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-sky-500">
+          <p class="text-xs text-sky-700 font-semibold">🆕 New Leads</p>
+          <p id="statNew" class="text-2xl font-bold text-sky-600">0</p>
         </div>
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
-          <p class="text-xs text-slate-500">Site Visits</p>
+        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
+          <p class="text-xs text-amber-700 font-semibold">📍 Site Visits</p>
           <p id="statVisits" class="text-2xl font-bold text-amber-600">0</p>
         </div>
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1">
-          <p class="text-xs text-slate-500">Booked</p>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1">
+          <p class="text-xs text-emerald-700 font-semibold">🏆 Booked</p>
           <p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p>
         </div>
       </div>
@@ -982,7 +1004,7 @@ async def crm_dashboard():
         </div>
 
         <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[55vh]">
-          <p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा किंवा लीड कार्डवरील 'In-App Chat' बटण दाबा.</p>
+          <p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा किंवा लीड कार्डवरील 'Chat' बटण दाबा.</p>
         </div>
 
         <div class="p-2.5 bg-slate-100 border-t border-slate-300 flex items-center gap-2">
@@ -1159,7 +1181,7 @@ async def crm_dashboard():
         btn.classList.replace("bg-indigo-600", "bg-emerald-700");
       }
       const data = await res.json();
-      allLeads = (data.leads || []).map(normalizeLead);
+      allLeads = (data.leads || []).map(normalizeLead).sort((a, b) => (a.row || 9999) - (b.row || 9999));
       updateStatsAndCharts();
       renderLeads();
       loadChats();
@@ -1178,7 +1200,7 @@ async def crm_dashboard():
     const res = await fetch(`/api/leads?pwd=${encodeURIComponent(crmPwd)}`);
     if (res.status === 200) {
       const data = await res.json();
-      allLeads = (data.leads || []).map(normalizeLead);
+      allLeads = (data.leads || []).map(normalizeLead).sort((a, b) => (a.row || 9999) - (b.row || 9999));
       updateStatsAndCharts();
       renderLeads();
     }
@@ -1426,9 +1448,39 @@ async def crm_dashboard():
   }
 
   function getTempBadge(temp) {
-    if (temp === "Hot") return "bg-rose-100 text-rose-700 border-rose-200";
-    if (temp === "Cold") return "bg-sky-100 text-sky-700 border-sky-200";
-    return "bg-amber-100 text-amber-700 border-amber-200";
+    if (temp === "Hot") return "bg-rose-600 text-white border-rose-600";
+    if (temp === "Cold") return "bg-sky-100 text-sky-800 border-sky-300";
+    return "bg-amber-100 text-amber-800 border-amber-300";
+  }
+
+  function getCardTheme(status, temp) {
+    let base = "bg-white border-slate-200";
+    let statusBadge = "bg-slate-100 text-slate-700";
+
+    if (status === "New Lead") {
+      base = "bg-sky-50/90 border-sky-300 border-l-4 border-l-sky-500";
+      statusBadge = "bg-sky-600 text-white";
+    } else if (status === "Contacted") {
+      base = "bg-purple-50/90 border-purple-300 border-l-4 border-l-purple-500";
+      statusBadge = "bg-purple-600 text-white";
+    } else if (status === "Site Visit Scheduled") {
+      base = "bg-amber-50/95 border-amber-300 border-l-4 border-l-amber-500";
+      statusBadge = "bg-amber-500 text-slate-950";
+    } else if (status === "Site Visit Done") {
+      base = "bg-indigo-50/90 border-indigo-300 border-l-4 border-l-indigo-500";
+      statusBadge = "bg-indigo-600 text-white";
+    } else if (status === "Booked") {
+      base = "bg-emerald-50/95 border-emerald-400 border-l-4 border-l-emerald-600";
+      statusBadge = "bg-emerald-600 text-white";
+    } else if (status === "Not Interested") {
+      base = "bg-slate-200/80 border-slate-300 border-l-4 border-l-slate-400 opacity-85";
+      statusBadge = "bg-slate-500 text-white";
+    }
+
+    if (temp === "Hot" && status !== "Booked" && status !== "Not Interested") {
+      base += " ring-2 ring-rose-500/80";
+    }
+    return { base, statusBadge };
   }
 
   function renderLeads() {
@@ -1463,42 +1515,47 @@ async def crm_dashboard():
       const statusOpts = statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("");
       const tempOpts = temps.map(t => `<option value="${t}" ${l.temperature === t ? "selected" : ""}>${t === "Hot" ? "🔥 Hot" : t === "Cold" ? "❄️ Cold" : "🌤️ Warm"}</option>`).join("");
       const budgetOpts = budgets.map(b => `<option value="${b}" ${l.budget === b ? "selected" : ""}>${b === "-" ? "Budget: -" : b}</option>`).join("");
+      const theme = getCardTheme(l.status, l.temperature);
 
       return `
-        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-between gap-3">
+        <div class="${theme.base} p-4 rounded-2xl shadow-sm border flex flex-col justify-between gap-3 transition-all">
           <div>
             <div class="flex justify-between items-start gap-2">
               <div>
-                <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600">#${l.row || ""} • ${l.source}</span>
-                <h3 class="text-base font-bold text-slate-900 mt-1">${l.name || "Lead"}</h3>
-                <p class="text-xs text-slate-500">+${cleanPhone} • ${l.date || ""}</p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-white/90 text-slate-700 border border-slate-200">#${l.row || ""} • ${l.source}</span>
+                  <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${theme.statusBadge}">${l.status}</span>
+                </div>
+                <h3 class="text-base font-bold text-slate-900 mt-1.5">${l.name || "Lead"}</h3>
+                <p class="text-xs text-slate-600">+${cleanPhone} • ${l.date || ""}</p>
               </div>
               <div class="flex flex-col items-end gap-1">
-                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-100">${l.requirement || "-"}</span>
-                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-100">💰 ${l.budget}</span>
+                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-white text-indigo-700 border border-indigo-200">${l.requirement || "-"}</span>
+                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-white text-emerald-700 border border-emerald-200">💰 ${l.budget}</span>
               </div>
             </div>
 
-            <div class="mt-2 text-xs text-slate-600 space-y-1">
+            <div class="mt-2 text-xs text-slate-700 space-y-1">
               <p><strong>Visit Date:</strong> ${l.visit_date || "-"}</p>
               <p><strong>Notes:</strong> ${l.notes || "-"}</p>
             </div>
           </div>
 
-          <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex gap-1.5">
+          <div class="pt-2.5 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap gap-1.5">
               <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a>
-              <button onclick="openLeadChat('${cleanPhone}', '${(l.name || "Lead").replace(/'/g, "")}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 In-App Chat</button>
-              <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-slate-200 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">WA App</a>
+              <button onclick="openLeadChat('${cleanPhone}', '${(l.name || "Lead").replace(/'/g, "")}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button>
+              <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-white border border-slate-300 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">WA</a>
+              <button onclick="deleteLead(${l.row}, '${cleanPhone}', '${(l.name || "Lead").replace(/'/g, "")}')" class="bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors" title="Delete from CRM & Google Sheet">🗑️ Delete</button>
             </div>
             <div class="flex flex-wrap gap-1.5">
-              <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-semibold ${getTempBadge(l.temperature)}">
+              <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-bold ${getTempBadge(l.temperature)}">
                 ${tempOpts}
               </select>
-              <select onchange="updateLeadField(${l.row}, 'budget', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-slate-50">
+              <select onchange="updateLeadField(${l.row}, 'budget', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-white">
                 ${budgetOpts}
               </select>
-              <select onchange="updateLeadField(${l.row}, 'status', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-slate-50">
+              <select onchange="updateLeadField(${l.row}, 'status', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold bg-white">
                 ${statusOpts}
               </select>
             </div>
@@ -1526,6 +1583,26 @@ async def crm_dashboard():
     });
     updateStatsAndCharts();
     renderLeads();
+  }
+
+  async function deleteLead(row, phone, name) {
+    if (!confirm(`Are you sure you want to permanently delete "${name}" (+${phone}) from Avisha CRM and Google Sheet?`)) {
+      return;
+    }
+    allLeads = allLeads.filter(x => x.row !== row);
+    updateStatsAndCharts();
+    renderLeads();
+
+    await fetch("/api/leads/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pwd: crmPwd,
+        row: row,
+        phone: phone
+      })
+    });
+    await loadLeads();
   }
 
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
