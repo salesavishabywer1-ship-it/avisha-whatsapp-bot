@@ -13,7 +13,11 @@ WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_verify_2026")
 GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
-BROCHURE_PDF_URL = os.getenv("BROCHURE_PDF_URL", "")
+# Latest Avisha_Brochure.pdf (Classy Edition, 17 Dec 2026)
+BROCHURE_PDF_URL = os.getenv(
+    "BROCHURE_PDF_URL",
+    "https://drive.google.com/uc?export=download&id=1IcrdJYL4B_aQrdt15weEV6syM5zGDstz",
+)
 CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
 ADMIN_ALERT_PHONE = os.getenv("ADMIN_ALERT_PHONE", "")
 
@@ -178,7 +182,7 @@ async def send_brochure(to_phone: str, lang: str = "en"):
                 "filename": "AVISHA_Project_Brochure.pdf",
             },
         }
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code >= 400:
                 await send_whatsapp_text(
@@ -608,7 +612,7 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
 
 
 # ---------------------------------------------------------
-# 4. CUSTOM WEB APP CRM & LIVE WHATSAPP CHAT API (/crm)
+# 4. CUSTOM WEB APP CRM, INVENTORY & LIVE WHATSAPP API
 # ---------------------------------------------------------
 @app.get("/api/leads")
 async def api_get_leads(pwd: str = Query("")):
@@ -635,6 +639,39 @@ async def api_get_leads(pwd: str = Query("")):
                 ],
             }
     return {"leads": leads}
+
+
+@app.get("/api/inventory")
+async def api_get_inventory(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return {"inventory": []}
+    url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=inventory"
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        resp = await client.get(url)
+        try:
+            return resp.json()
+        except Exception:
+            return {"inventory": []}
+
+
+@app.post("/api/inventory/update")
+async def api_update_inventory(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    res = await sync_lead_to_sheet({
+        "action": "update_inventory",
+        "row": body.get("row"),
+        "status": body.get("status"),
+        "buyer_name": body.get("buyer_name", ""),
+        "buyer_phone": body.get("buyer_phone", ""),
+        "booking_date": body.get("booking_date", ""),
+        "price_token": body.get("price_token", ""),
+        "notes": body.get("notes", ""),
+    })
+    return res
 
 
 @app.get("/api/chats")
@@ -670,8 +707,6 @@ async def api_send_chat(request: Request):
     if len(phone) == 10:
         phone = "91" + phone
     message = body.get("message", "").strip()
-    name = body.get("name", "Lead")
-
     if not phone or not message:
         return JSONResponse(content={"error": "Missing phone or message"}, status_code=400)
 
@@ -835,7 +870,7 @@ async def crm_dashboard():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha CRM | Sales & Live WhatsApp</title>
+  <title>Avisha CRM | Sales, Inventory & WhatsApp</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/jpeg" href="/icon.jpeg" />
   <link rel="apple-touch-icon" href="/icon.jpeg" />
@@ -865,7 +900,7 @@ async def crm_dashboard():
         <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-12 h-12 rounded-xl object-contain border border-slate-200" />
         <div>
           <h1 class="text-2xl font-bold text-slate-900">Avisha CRM</h1>
-          <p class="text-xs text-slate-500">WER1 Group — Sales & WhatsApp</p>
+          <p class="text-xs text-slate-500">WER1 Group — Sales & Inventory</p>
         </div>
       </div>
       <input id="pwdInput" type="password" placeholder="Enter CRM Password"
@@ -885,20 +920,23 @@ async def crm_dashboard():
         <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-xl bg-white p-0.5 object-contain" />
         <div>
           <h1 class="text-lg sm:text-xl font-bold tracking-wide">Avisha CRM</h1>
-          <p class="text-[11px] text-slate-300">IST Live Synced • Google Sheets, Meta Ads & Bot</p>
+          <p class="text-[11px] text-slate-300">IST Live Synced • Leads, 48 Flats & Bot</p>
         </div>
       </div>
       <div class="flex flex-wrap gap-2">
         <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs sm:text-sm px-3 py-2 rounded-xl">
-          📊 Leads & Graphs
+          📊 Leads
+        </button>
+        <button id="tabInvBtn" onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-500">
+          🏢 Inventory
         </button>
         <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-emerald-500">
-          💬 Live Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
+          💬 Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
         </button>
         <button id="notifBtn" onclick="enableNotifications()" class="bg-indigo-600 text-white font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-indigo-500">
           🔔 Alerts
         </button>
-        <button onclick="openAddModal()" class="bg-amber-500 text-slate-950 font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-400">
+        <button onclick="openAddModal()" class="bg-amber-400 text-slate-950 font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-300">
           + Add Lead
         </button>
         <button onclick="refreshAll()" class="bg-slate-700 text-white text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-slate-600">
@@ -907,7 +945,7 @@ async def crm_dashboard():
       </div>
     </div>
 
-    <!-- VIEW 1: LEADS & GRAPHS -->
+    <!-- VIEW 1: LEADS & GRAPHS (DEFAULT) -->
     <div id="leadsView">
       <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
         <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
@@ -982,7 +1020,47 @@ async def crm_dashboard():
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
     </div>
 
-    <!-- VIEW 2: LIVE WHATSAPP CHAT INBOX WITH FILE ATTACHMENT -->
+    <!-- VIEW 2: FLAT INVENTORY (48 FLATS, 2x2 BUTTERFLY FLOOR PLAN) -->
+    <div id="inventoryView" class="hidden">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
+          <p class="text-xs text-slate-500">Total Flats</p>
+          <p id="invTotal" class="text-2xl font-bold">48</p>
+        </div>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500">
+          <p class="text-xs text-emerald-700 font-semibold">✅ Available</p>
+          <p id="invAvail" class="text-2xl font-bold text-emerald-600">0</p>
+        </div>
+        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
+          <p class="text-xs text-amber-700 font-semibold">⏳ Hold</p>
+          <p id="invHold" class="text-2xl font-bold text-amber-600">0</p>
+        </div>
+        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
+          <p class="text-xs text-rose-700 font-semibold">🔒 Booked / Sold</p>
+          <p id="invBooked" class="text-2xl font-bold text-rose-600">0</p>
+        </div>
+      </div>
+
+      <div class="bg-white p-3 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2 items-center justify-between">
+        <div class="flex flex-wrap gap-1.5">
+          <button onclick="setInvFilter('ALL')" class="inv-f-btn bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-xl">All (48)</button>
+          <button onclick="setInvFilter('805')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">1 Series: 2.5 BHK (805)</button>
+          <button onclick="setInvFilter('619')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">2 Series: 2 BHK (619)</button>
+          <button onclick="setInvFilter('640')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">3 Series: 2 BHK (640)</button>
+          <button onclick="setInvFilter('983')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">4 Series: 3 BHK (983)</button>
+        </div>
+        <select id="invStatusFilter" onchange="renderInventory()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-semibold">
+          <option value="ALL">All Status</option>
+          <option value="Available">Available</option>
+          <option value="Hold">Hold</option>
+          <option value="Booked">Booked</option>
+        </select>
+      </div>
+
+      <div id="inventoryList" class="space-y-4"></div>
+    </div>
+
+    <!-- VIEW 3: LIVE WHATSAPP CHAT INBOX -->
     <div id="chatView" class="hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
       <div class="border-r border-slate-200 flex flex-col bg-slate-50">
         <div class="p-3 bg-emerald-800 text-white font-semibold text-sm flex justify-between items-center">
@@ -1067,9 +1145,39 @@ async def crm_dashboard():
     </div>
   </div>
 
+  <!-- Edit Flat Inventory Modal -->
+  <div id="invModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl">
+      <h2 id="invModalTitle" class="text-lg font-bold mb-1">Flat Details</h2>
+      <p id="invModalSub" class="text-xs text-slate-500 mb-3">Config & Carpet Area</p>
+      <div class="space-y-2.5 text-sm">
+        <label class="block text-xs font-bold text-slate-600">Status</label>
+        <select id="iStatus" class="w-full border rounded-xl px-3 py-2 font-semibold">
+          <option value="Available">✅ Available</option>
+          <option value="Hold">⏳ Hold</option>
+          <option value="Booked">🔒 Booked / Sold</option>
+        </select>
+        <input id="iBuyerName" type="text" placeholder="Buyer Name" class="w-full border rounded-xl px-3 py-2" />
+        <input id="iBuyerPhone" type="tel" placeholder="Buyer Mobile Number" class="w-full border rounded-xl px-3 py-2" />
+        <div class="grid grid-cols-2 gap-2">
+          <input id="iBookDate" type="text" placeholder="Booking Date" class="w-full border rounded-xl px-3 py-2" />
+          <input id="iPriceToken" type="text" placeholder="Total Price / Token (₹)" class="w-full border rounded-xl px-3 py-2" />
+        </div>
+        <textarea id="iNotes" rows="2" placeholder="Notes / Payment details..." class="w-full border rounded-xl px-3 py-2"></textarea>
+      </div>
+      <div class="flex justify-end gap-2 mt-4">
+        <button onclick="closeInvModal()" class="px-4 py-2 text-sm rounded-xl border">Cancel</button>
+        <button onclick="saveFlatDetails()" class="px-4 py-2 text-sm rounded-xl bg-slate-900 text-white font-semibold">Save to Sheet</button>
+      </div>
+    </div>
+  </div>
+
 <script>
   let crmPwd = localStorage.getItem("avisha_crm_pwd") || "";
   let allLeads = [];
+  let allInventory = [];
+  let invCarpetFilter = "ALL";
+  let editingFlatRow = null;
   let allChats = [];
   let activeChatPhone = "";
   let lastKnownSeq = null;
@@ -1193,6 +1301,7 @@ async def crm_dashboard():
 
   async function refreshAll() {
     await loadLeads();
+    await loadInventory();
     await loadChats();
   }
 
@@ -1207,18 +1316,210 @@ async def crm_dashboard():
   }
 
   function switchTab(tab) {
-    const leadsView = document.getElementById("leadsView");
-    const chatView = document.getElementById("chatView");
-    if (tab === "chat") {
-      leadsView.classList.add("hidden");
-      chatView.classList.remove("hidden");
+    document.getElementById("leadsView").classList.add("hidden");
+    document.getElementById("inventoryView").classList.add("hidden");
+    document.getElementById("chatView").classList.add("hidden");
+
+    if (tab === "inventory") {
+      document.getElementById("inventoryView").classList.remove("hidden");
+      loadInventory();
+    } else if (tab === "chat") {
+      document.getElementById("chatView").classList.remove("hidden");
       loadChats();
     } else {
-      chatView.classList.add("hidden");
-      leadsView.classList.remove("hidden");
+      document.getElementById("leadsView").classList.remove("hidden");
     }
   }
 
+  // ---------- INVENTORY FUNCTIONS (2x2 BUTTERFLY FLOOR PLAN) ----------
+  async function loadInventory() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/inventory?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status === 200) {
+      const data = await res.json();
+      allInventory = data.inventory || [];
+      renderInventory();
+    }
+  }
+
+  function setInvFilter(carpet) {
+    invCarpetFilter = carpet;
+    document.querySelectorAll(".inv-f-btn").forEach(b => {
+      b.classList.remove("bg-slate-900", "text-white");
+      b.classList.add("bg-slate-100", "text-slate-800");
+    });
+    event.target.classList.remove("bg-slate-100", "text-slate-800");
+    event.target.classList.add("bg-slate-900", "text-white");
+    renderInventory();
+  }
+
+  function renderInventory() {
+    const stFilter = document.getElementById("invStatusFilter").value;
+    document.getElementById("invTotal").innerText = allInventory.length || 48;
+    document.getElementById("invAvail").innerText = allInventory.filter(f => f.status === "Available").length;
+    document.getElementById("invHold").innerText = allInventory.filter(f => f.status === "Hold").length;
+    document.getElementById("invBooked").innerText = allInventory.filter(f => f.status === "Booked").length;
+
+    const filtered = allInventory.filter(f => {
+      const matchCarpet = invCarpetFilter === "ALL" || String(f.carpet).includes(invCarpetFilter);
+      const matchStatus = stFilter === "ALL" || f.status === stFilter;
+      return matchCarpet && matchStatus;
+    });
+
+    const container = document.getElementById("inventoryList");
+    if (!filtered.length) {
+      container.innerHTML = `<div class="bg-white p-6 rounded-2xl text-center text-slate-400">No flats found. Check Google Sheet 'Inventory' tab & Apps Script URL.</div>`;
+      return;
+    }
+
+    function makeFlatCard(f, posLabel) {
+      if (!f) {
+        return `<div class="border-2 border-dashed border-slate-200 rounded-2xl p-3 bg-slate-50/50 text-center text-[11px] text-slate-300 flex items-center justify-center min-h-[92px]">—</div>`;
+      }
+      let cls = "bg-emerald-50 border-emerald-400 text-emerald-950";
+      let badge = "bg-emerald-600 text-white";
+      if (f.status === "Hold") {
+        cls = "bg-amber-50 border-amber-400 text-amber-950";
+        badge = "bg-amber-500 text-slate-950";
+      } else if (f.status === "Booked") {
+        cls = "bg-rose-50 border-rose-400 text-rose-950";
+        badge = "bg-rose-600 text-white";
+      }
+
+      return `
+        <div onclick="openInvModal(${f.row_index})" class="${cls} border-2 rounded-2xl p-3 cursor-pointer hover:shadow-md transition-all flex flex-col justify-between gap-1 min-h-[92px]">
+          <div class="flex justify-between items-start gap-1">
+            <div>
+              <span class="text-[9px] font-bold uppercase tracking-wider opacity-60 block">${posLabel}</span>
+              <span class="text-base font-extrabold leading-tight">${f.flat_no}</span>
+            </div>
+            <span class="${badge} text-[9px] font-bold uppercase px-2 py-0.5 rounded-full">${f.status}</span>
+          </div>
+          <p class="text-[11px] font-semibold">${f.config} • ${f.carpet} sq.ft</p>
+          ${f.buyer_name
+            ? `<p class="text-[11px] font-bold truncate">👤 ${f.buyer_name}</p>`
+            : `<p class="text-[10px] opacity-60">Tap to edit / book</p>`}
+        </div>
+      `;
+    }
+
+    const floors = {};
+    filtered.forEach(f => {
+      const fl = f.floor || "Other";
+      if (!floors[fl]) floors[fl] = [];
+      floors[fl].push(f);
+    });
+
+    const floorNames = Object.keys(floors).sort((a, b) => {
+      const na = parseInt(a) || 99;
+      const nb = parseInt(b) || 99;
+      return na - nb;
+    });
+
+    container.innerHTML = floorNames.map(flName => {
+      const list = floors[flName];
+      const fNum = parseInt(flName) || 0;
+      const isRefugeFloor = (fNum === 8 || fNum === 12);
+
+      const f4 = list.find(x => String(x.flat_no).startsWith("4"));
+      const f1 = list.find(x => String(x.flat_no).startsWith("1"));
+      const f3 = list.find(x => String(x.flat_no).startsWith("3"));
+      const f2 = list.find(x => String(x.flat_no).startsWith("2"));
+
+      return `
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border ${isRefugeFloor ? 'border-orange-400 ring-1 ring-orange-200' : 'border-slate-200'}">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+              ${flName} ${isRefugeFloor ? '— Refuge Floor' : ''}
+            </h3>
+            ${isRefugeFloor
+              ? `<span class="bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-bold px-2.5 py-0.5 rounded-full">🛡️ Refuge Area on ${flName}</span>`
+              : `<span class="text-[10px] text-slate-400 font-semibold">Typical Layout</span>`}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-11 gap-2 items-stretch">
+            <div class="sm:col-span-4 flex flex-col gap-2">
+              ${makeFlatCard(f4, "Top-Left • 4 Series")}
+              ${makeFlatCard(f3, "Bottom-Left • 3 Series")}
+            </div>
+
+            <div class="sm:col-span-3 flex flex-col justify-between gap-1.5 bg-slate-100 border border-slate-300 rounded-2xl p-2 text-center">
+              <div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-bold text-slate-600">
+                🛗 Lift &amp; Lobby
+              </div>
+              <div class="bg-slate-200/80 border border-slate-300 rounded-xl py-2 text-[10px] font-bold text-slate-700 leading-tight">
+                🪜 Staircase<br/>&amp; Fire Lift
+              </div>
+              ${isRefugeFloor
+                ? `<div class="bg-orange-500 text-white rounded-xl py-1.5 text-[10px] font-extrabold tracking-wide">
+                     🛡️ REFUGE AREA
+                   </div>`
+                : `<div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-semibold text-slate-400">
+                     Lobby Passage
+                   </div>`}
+            </div>
+
+            <div class="sm:col-span-4 flex flex-col gap-2">
+              ${makeFlatCard(f1, "Top-Right • 1 Series")}
+              ${makeFlatCard(f2, "Bottom-Right • 2 Series")}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function openInvModal(rowIndex) {
+    const flat = allInventory.find(f => f.row_index === rowIndex);
+    if (!flat) return;
+    editingFlatRow = rowIndex;
+    document.getElementById("invModalTitle").innerText = `Flat ${flat.flat_no} (${flat.floor})`;
+    document.getElementById("invModalSub").innerText = `${flat.config} • Carpet Area: ${flat.carpet} sq.ft`;
+    document.getElementById("iStatus").value = flat.status || "Available";
+    document.getElementById("iBuyerName").value = flat.buyer_name || "";
+    document.getElementById("iBuyerPhone").value = flat.buyer_phone || "";
+    document.getElementById("iBookDate").value = flat.booking_date || "";
+    document.getElementById("iPriceToken").value = flat.price_token || "";
+    document.getElementById("iNotes").value = flat.notes || "";
+    document.getElementById("invModal").classList.remove("hidden");
+  }
+
+  function closeInvModal() {
+    document.getElementById("invModal").classList.add("hidden");
+  }
+
+  async function saveFlatDetails() {
+    if (!editingFlatRow) return;
+    const payload = {
+      pwd: crmPwd,
+      row: editingFlatRow,
+      status: document.getElementById("iStatus").value,
+      buyer_name: document.getElementById("iBuyerName").value.trim(),
+      buyer_phone: document.getElementById("iBuyerPhone").value.trim(),
+      booking_date: document.getElementById("iBookDate").value.trim(),
+      price_token: document.getElementById("iPriceToken").value.trim(),
+      notes: document.getElementById("iNotes").value.trim()
+    };
+    const flat = allInventory.find(f => f.row_index === editingFlatRow);
+    if (flat) {
+      flat.status = payload.status;
+      flat.buyer_name = payload.buyer_name;
+      flat.buyer_phone = payload.buyer_phone;
+      flat.booking_date = payload.booking_date;
+      flat.price_token = payload.price_token;
+      flat.notes = payload.notes;
+    }
+    closeInvModal();
+    renderInventory();
+
+    await fetch("/api/inventory/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  // ---------- CHAT FUNCTIONS ----------
   function openLeadChat(phone, name) {
     switchTab("chat");
     selectChatThread(phone, name);
@@ -1252,9 +1553,7 @@ async def crm_dashboard():
     }
 
     renderChatContacts();
-    if (activeChatPhone) {
-      renderActiveChatMessages();
-    }
+    if (activeChatPhone) renderActiveChatMessages();
   }
 
   function renderChatContacts() {
@@ -1352,9 +1651,7 @@ async def crm_dashboard():
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: name, message: text })
     });
-    if (res.status === 200) {
-      await loadChats();
-    }
+    if (res.status === 200) await loadChats();
   }
 
   async function sendChatMedia(input) {
@@ -1378,15 +1675,9 @@ async def crm_dashboard():
     formData.append("file", file);
 
     try {
-      const res = await fetch("/api/chats/send_media", {
-        method: "POST",
-        body: formData
-      });
-      if (res.status === 200) {
-        await loadChats();
-      } else {
-        alert("File upload failed. Check file size (<15MB).");
-      }
+      const res = await fetch("/api/chats/send_media", { method: "POST", body: formData });
+      if (res.status === 200) await loadChats();
+      else alert("File upload failed. Check file size (<15MB).");
     } finally {
       inp.value = "";
       inp.disabled = false;
@@ -1406,6 +1697,7 @@ async def crm_dashboard():
     await loadChats();
   }
 
+  // ---------- LEADS & CHARTS ----------
   function renderDonut(canvasId, labels, values, colors) {
     const ctx = document.getElementById(canvasId).getContext("2d");
     if (charts[canvasId]) charts[canvasId].destroy();
@@ -1596,11 +1888,7 @@ async def crm_dashboard():
     await fetch("/api/leads/delete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pwd: crmPwd,
-        row: row,
-        phone: phone
-      })
+      body: JSON.stringify({ pwd: crmPwd, row: row, phone: phone })
     });
     await loadLeads();
   }
