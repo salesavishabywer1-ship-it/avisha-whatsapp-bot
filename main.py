@@ -46,29 +46,6 @@ def short_ist_time():
     return datetime.now(IST).strftime("%I:%M %p")
 
 
-def make_gcal_link(date_str: str, time_slot: str, name: str):
-    title = urllib.parse.quote(f"Site Visit - AVISHA by WER1 Group ({name})")
-    details = urllib.parse.quote(
-        f"Scheduled Site Visit at AVISHA by WER1 Group, Bhoir Colony, Chinchwad, Pune.\nSlot: {date_str}, {time_slot}\nMaps: {SITE_MAPS_URL}"
-    )
-    loc = urllib.parse.quote("AVISHA by WER1 Group, Bhoir Colony, Chinchwad, Pune")
-    try:
-        dt = datetime.strptime(date_str, "%d %b %Y")
-        start_h, end_h = 10, 12
-        if "12:00 PM" in time_slot and "2:00 PM" in time_slot:
-            start_h, end_h = 12, 14
-        elif "3:00 PM" in time_slot:
-            start_h, end_h = 15, 17
-        elif "5:00 PM" in time_slot:
-            start_h, end_h = 17, 19
-        start_dt = dt.replace(hour=start_h, minute=0)
-        end_dt = dt.replace(hour=end_h, minute=0)
-        dates_param = f"{start_dt.strftime('%Y%m%dT%H%M%S')}/{end_dt.strftime('%Y%m%dT%H%M%S')}"
-        return f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={title}&dates={dates_param}&details={details}&location={loc}&ctz=Asia/Kolkata"
-    except Exception:
-        return f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={title}&details={details}&location={loc}"
-
-
 async def save_chat_to_sheet_bg(phone: str, name: str, sender: str, text: str, ts: str):
     if not GOOGLE_SHEET_WEBHOOK_URL:
         return
@@ -170,7 +147,7 @@ async def hydrate_chats_from_sheet():
         print("Hydrate chats error:", e)
 
 
-# Multi-language Content Dictionary
+# Multi-language Content Dictionary (Google Calendar removed — Location only)
 MESSAGES = {
     "en": {
         "ask_bhk": "Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nWhich flat configuration are you looking for? Please select an option below:",
@@ -178,7 +155,7 @@ MESSAGES = {
         "brochure_sent": "Thank you, *{name}*! 🙏\nYour inquiry for *{req}* (Budget: *{budget}*) has been noted, and we have sent the *AVISHA* E-Brochure above.\n\nWhen would you like to schedule a Site Visit?",
         "btn_pick_date": "Book Site Visit",
         "btn_call": "Call Me",
-        "confirmed_visit": "✅ *Site Visit Confirmed!*\n\n📅 *Date:* {date_str}\n⏰ *Time:* {time_slot}\n📍 *Location:* {maps_url}\n\n🗓 *Add to Google Calendar:*\n{gcal_url}\n\nWe look forward to welcoming you at *AVISHA by WER1 Group*! 🙏",
+        "confirmed_visit": "✅ *Site Visit Confirmed!*\n\n📅 *Date:* {date_str}\n⏰ *Time:* {time_slot}\n📍 *Location:* {maps_url}\n\nWe look forward to welcoming you at *AVISHA by WER1 Group*! 🙏",
         "confirmed_call": "✅ Your callback request has been registered.\n\nOur sales executive will call you shortly.\n📍 *AVISHA by WER1 Group*",
         "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nFeel free to message here anytime for pricing or site visit details.",
         "brochure_pending": "📄 The E-Brochure for *AVISHA by WER1 Group* will be shared on this number shortly."
@@ -189,7 +166,7 @@ MESSAGES = {
         "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपली *{req}* (बजेट: *{budget}*) ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) बुक करायला आवडेल का?",
         "btn_pick_date": "साइट व्हिजिट बुक करा",
         "btn_call": "कॉल करा",
-        "confirmed_visit": "✅ *आपली साइट व्हिजिट कन्फर्म झाली आहे!*\n\n📅 *तारीख:* {date_str}\n⏰ *वेळ:* {time_slot}\n📍 *लोकेशन:* {maps_url}\n\n🗓 *Google Calendar मध्ये सेव्ह करा:*\n{gcal_url}\n\n*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे! 🙏",
+        "confirmed_visit": "✅ *आपली साइट व्हिजिट कन्फर्म झाली आहे!*\n\n📅 *तारीख:* {date_str}\n⏰ *वेळ:* {time_slot}\n📍 *लोकेशन:* {maps_url}\n\n*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे! 🙏",
         "confirmed_call": "✅ आपली कॉल विनंती नोंदवली गेली आहे.\n\nआमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.\n📍 *AVISHA by WER1 Group*",
         "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nकधीही साइट व्हिजिट किंवा किंमतीच्या माहितीसाठी मला येथे मेसेज करा.",
         "brochure_pending": "📄 *AVISHA by WER1 Group* चे E-Brochure लवकरच आपल्या या नंबरवर शेअर केले जाईल."
@@ -200,7 +177,7 @@ MESSAGES = {
         "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपकी *{req}* (बजेट: *{budget}*) की जानकारी दर्ज कर ली गई है और ऊपर *AVISHA* का E-Brochure भेज दिया गया है।\n\nक्या आप साइट विज़िट (Site Visit) बुक करना चाहेंगे?",
         "btn_pick_date": "साइट विज़िट बुक करें",
         "btn_call": "कॉल करें",
-        "confirmed_visit": "✅ *आपकी साइट विज़िट कन्फर्म हो गई है!*\n\n📅 *तारीख:* {date_str}\n⏰ *समय:* {time_slot}\n📍 *लोकेशन:* {maps_url}\n\n🗓 *Google Calendar में जोड़ें:*\n{gcal_url}\n\n*AVISHA by WER1 Group* में आपका स्वागत है! 🙏",
+        "confirmed_visit": "✅ *आपकी साइट विज़िट कन्फर्म हो गई है!*\n\n📅 *तारीख:* {date_str}\n⏰ *समय:* {time_slot}\n📍 *लोकेशन:* {maps_url}\n\n*AVISHA by WER1 Group* में आपका स्वागत है! 🙏",
         "confirmed_call": "✅ आपका कॉल अनुरोध दर्ज कर लिया गया है।\n\nहमारे सेल्स एग्जीक्यूटिव जल्द ही आपसे संपर्क करेंगे।\n📍 *AVISHA by WER1 Group*",
         "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nकीमत या साइट विज़िट की जानकारी के लिए कभी भी यहाँ मैसेज करें।",
         "brochure_pending": "📄 *AVISHA by WER1 Group* का E-Brochure जल्द ही आपके इस नंबर पर शेयर किया जाएगा।"
@@ -557,7 +534,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         date_str = session.get("visit_date", (datetime.now(IST) + timedelta(days=1)).strftime("%d %b %Y"))
         time_slot = text or "10:00 AM - 12:00 PM"
         visit_full = f"{date_str}, {time_slot}"
-        gcal_url = make_gcal_link(date_str, time_slot, session.get("name", name))
 
         await sync_lead_to_sheet({
             "action": "upsert",
@@ -579,7 +555,6 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
                 date_str=date_str,
                 time_slot=time_slot,
                 maps_url=SITE_MAPS_URL,
-                gcal_url=gcal_url,
             ),
         )
         return
