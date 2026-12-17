@@ -1,6 +1,8 @@
 import os
 import re
 import json
+import asyncio
+import urllib.parse
 import httpx
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Request, Query, UploadFile, File, Form
@@ -13,20 +15,27 @@ WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_verify_2026")
 GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
-# Latest Avisha_Brochure.pdf (GitHub Raw URL)
 BROCHURE_PDF_URL = os.getenv(
     "BROCHURE_PDF_URL",
     "https://raw.githubusercontent.com/salesavishabywer1-ship-it/avisha-whatsapp-bot/main/Avisha_Brochure.pdf",
 )
+SITE_MAPS_URL = os.getenv(
+    "SITE_MAPS_URL",
+    "https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
+)
 CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
+# Fakta 1 Admin number (Live messages & leads alerts sathi)
 ADMIN_ALERT_PHONE = os.getenv("ADMIN_ALERT_PHONE", "")
+# 3 Numbers comma ne separate (Fakta roj ratri 9:00 PM Daily Report sathi)
+DAILY_REPORT_PHONES = os.getenv("DAILY_REPORT_PHONES", "")
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# In-memory user session & live chat store
+# In-memory user session & live chat store (synced with Google Sheet 'Chats' tab)
 user_sessions = {}
 chat_threads = {}
 message_counter = 0
+chats_hydrated = False
 
 
 def now_ist_str():
@@ -37,12 +46,56 @@ def short_ist_time():
     return datetime.now(IST).strftime("%I:%M %p")
 
 
-def log_chat_message(phone: str, name: str, sender: str, text: str):
+def make_gcal_link(date_str: str, time_slot: str, name: str):
+    title = urllib.parse.quote(f"Site Visit - AVISHA by WER1 Group ({name})")
+    details = urllib.parse.quote(
+        f"Scheduled Site Visit at AVISHA by WER1 Group, Bhoir Colony, Chinchwad, Pune.\nSlot: {date_str}, {time_slot}\nMaps: {SITE_MAPS_URL}"
+    )
+    loc = urllib.parse.quote("AVISHA by WER1 Group, Bhoir Colony, Chinchwad, Pune")
+    try:
+        dt = datetime.strptime(date_str, "%d %b %Y")
+        start_h, end_h = 10, 12
+        if "12:00 PM" in time_slot and "2:00 PM" in time_slot:
+            start_h, end_h = 12, 14
+        elif "3:00 PM" in time_slot:
+            start_h, end_h = 15, 17
+        elif "5:00 PM" in time_slot:
+            start_h, end_h = 17, 19
+        start_dt = dt.replace(hour=start_h, minute=0)
+        end_dt = dt.replace(hour=end_h, minute=0)
+        dates_param = f"{start_dt.strftime('%Y%m%dT%H%M%S')}/{end_dt.strftime('%Y%m%dT%H%M%S')}"
+        return f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={title}&dates={dates_param}&details={details}&location={loc}&ctz=Asia/Kolkata"
+    except Exception:
+        return f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={title}&details={details}&location={loc}"
+
+
+async def save_chat_to_sheet_bg(phone: str, name: str, sender: str, text: str, ts: str):
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            await client.post(
+                GOOGLE_SHEET_WEBHOOK_URL,
+                json={
+                    "action": "log_chat",
+                    "timestamp": ts,
+                    "phone": phone,
+                    "name": name or "WhatsApp Lead",
+                    "sender": sender,
+                    "message": text,
+                },
+            )
+    except Exception as e:
+        print("Chat log sync error:", e)
+
+
+def log_chat_message(phone: str, name: str, sender: str, text: str, persist: bool = True):
     global message_counter
     clean = re.sub(r"\D", "", phone or "")
     if not clean:
         return
     message_counter += 1
+    ts = now_ist_str()
     if clean not in chat_threads:
         chat_threads[clean] = {
             "phone": clean,
@@ -64,10 +117,57 @@ def log_chat_message(phone: str, name: str, sender: str, text: str):
         "seq": message_counter,
         "sender": sender,
         "text": text,
-        "time": now_ist_str(),
+        "time": ts,
     })
     if len(thread["messages"]) > 100:
         thread["messages"] = thread["messages"][-100:]
+
+    if persist:
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(save_chat_to_sheet_bg(clean, thread["name"], sender, text, ts))
+        except RuntimeError:
+            pass
+
+
+async def hydrate_chats_from_sheet():
+    global chats_hydrated, message_counter
+    if chats_hydrated or not GOOGLE_SHEET_WEBHOOK_URL:
+        return
+    try:
+        url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=chats"
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            data = resp.json()
+            rows = data.get("chats", [])
+            for r in rows:
+                ph = re.sub(r"\D", "", str(r.get("phone", "")))
+                if not ph:
+                    continue
+                message_counter += 1
+                if ph not in chat_threads:
+                    chat_threads[ph] = {
+                        "phone": ph,
+                        "name": r.get("name") or "WhatsApp Lead",
+                        "bot_paused": False,
+                        "last_time": str(r.get("timestamp", ""))[-8:],
+                        "last_seq": message_counter,
+                        "unread": 0,
+                        "messages": [],
+                    }
+                thread = chat_threads[ph]
+                if r.get("name") and r.get("name") != "WhatsApp Lead":
+                    thread["name"] = r.get("name")
+                thread["last_seq"] = message_counter
+                thread["messages"].append({
+                    "seq": message_counter,
+                    "sender": r.get("sender", "bot"),
+                    "text": r.get("message", ""),
+                    "time": r.get("timestamp", ""),
+                })
+        chats_hydrated = True
+    except Exception as e:
+        print("Hydrate chats error:", e)
 
 
 # Multi-language Content Dictionary
@@ -76,34 +176,34 @@ MESSAGES = {
         "ask_bhk": "Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nWhich flat configuration are you looking for? Please select an option below:",
         "ask_budget": "Great choice (*{req}*), *{name}*! 👍\n\nWhat is your preferred budget range? Please select below:",
         "brochure_sent": "Thank you, *{name}*! 🙏\nYour inquiry for *{req}* (Budget: *{budget}*) has been noted, and we have sent the *AVISHA* E-Brochure above.\n\nWhen would you like to schedule a Site Visit?",
-        "btn_weekend": "This Weekend",
-        "btn_tomorrow": "Tomorrow",
+        "btn_pick_date": "Book Site Visit",
         "btn_call": "Call Me",
-        "confirmed": "✅ Your request has been registered (*{visit_note}*).\n\nOur sales executive will contact you shortly.\n📍 *AVISHA by WER1 Group*",
+        "confirmed_visit": "✅ *Site Visit Confirmed!*\n\n📅 *Date:* {date_str}\n⏰ *Time:* {time_slot}\n📍 *Location:* {maps_url}\n\n🗓 *Add to Google Calendar:*\n{gcal_url}\n\nWe look forward to welcoming you at *AVISHA by WER1 Group*! 🙏",
+        "confirmed_call": "✅ Your callback request has been registered.\n\nOur sales executive will call you shortly.\n📍 *AVISHA by WER1 Group*",
         "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nFeel free to message here anytime for pricing or site visit details.",
-        "brochure_pending": "📄 The E-Brochure for *AVISHA by WER1 Group* will be shared on this number shortly. Our sales team will get in touch with you soon."
+        "brochure_pending": "📄 The E-Brochure for *AVISHA by WER1 Group* will be shared on this number shortly."
     },
     "mr": {
         "ask_bhk": "नमस्कार *{name}*! 🙏\n*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे.\n\nआपण कोणत्या फ्लॅट कॉन्फिगरेशनसाठी पाहत आहात? खालीलपैकी एक पर्याय निवडा:",
         "ask_budget": "उत्तम निवड (*{req}*), *{name}*! 👍\n\nआपले बजेट रेंज काय आहे? खालीलपैकी एक पर्याय निवडा:",
-        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपली *{req}* (बजेट: *{budget}*) ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) कधी करायला आवडेल?",
-        "btn_weekend": "या वीकेंडला",
-        "btn_tomorrow": "उद्या",
+        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपली *{req}* (बजेट: *{budget}*) ची नोंद झाली आहे आणि वर *AVISHA* चे E-Brochure पाठवले आहे.\n\nतुम्हाला साइट व्हिजिट (Site Visit) बुक करायला आवडेल का?",
+        "btn_pick_date": "साइट व्हिजिट बुक करा",
         "btn_call": "कॉल करा",
-        "confirmed": "✅ आपली नोंद पूर्ण झाली आहे (*{visit_note}*).\n\nआमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.\n📍 *AVISHA by WER1 Group*",
+        "confirmed_visit": "✅ *आपली साइट व्हिजिट कन्फर्म झाली आहे!*\n\n📅 *तारीख:* {date_str}\n⏰ *वेळ:* {time_slot}\n📍 *लोकेशन:* {maps_url}\n\n🗓 *Google Calendar मध्ये सेव्ह करा:*\n{gcal_url}\n\n*AVISHA by WER1 Group* मध्ये आपले स्वागत आहे! 🙏",
+        "confirmed_call": "✅ आपली कॉल विनंती नोंदवली गेली आहे.\n\nआमचे सेल्स एक्झिक्युटिव्ह लवकरच आपल्याशी संपर्क साधतील.\n📍 *AVISHA by WER1 Group*",
         "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nकधीही साइट व्हिजिट किंवा किंमतीच्या माहितीसाठी मला येथे मेसेज करा.",
-        "brochure_pending": "📄 *AVISHA by WER1 Group* चे E-Brochure लवकरच आपल्या या नंबरवर शेअर केले जाईल. अधिक माहितीसाठी आमची सेल्स टीम आपल्याशी संपर्क साधेल."
+        "brochure_pending": "📄 *AVISHA by WER1 Group* चे E-Brochure लवकरच आपल्या या नंबरवर शेअर केले जाईल."
     },
     "hi": {
         "ask_bhk": "नमस्ते *{name}*! 🙏\n*AVISHA by WER1 Group* में आपका स्वागत है।\n\nआप किस फ्लैट कॉन्फ़िगरेशन की तलाश में हैं? कृपया नीचे दिए गए विकल्पों में से चुनें:",
         "ask_budget": "बढ़िया विकल्प (*{req}*), *{name}*! 👍\n\nआपका पसंदीदा बजट रेंज क्या है? कृपया नीचे चुनें:",
-        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपकी *{req}* (बजेट: *{budget}*) की जानकारी दर्ज कर ली गई है और ऊपर *AVISHA* का E-Brochure भेज दिया गया है।\n\nआप साइट विज़िट (Site Visit) कब करना चाहेंगे?",
-        "btn_weekend": "इस वीकेंड",
-        "btn_tomorrow": "कल (Tomorrow)",
+        "brochure_sent": "धन्यवाद *{name}*! 🙏\nआपकी *{req}* (बजेट: *{budget}*) की जानकारी दर्ज कर ली गई है और ऊपर *AVISHA* का E-Brochure भेज दिया गया है।\n\nक्या आप साइट विज़िट (Site Visit) बुक करना चाहेंगे?",
+        "btn_pick_date": "साइट विज़िट बुक करें",
         "btn_call": "कॉल करें",
-        "confirmed": "✅ आपका अनुरोध दर्ज कर लिया गया है (*{visit_note}*)।\n\nहमारे सेल्स एग्जीक्यूटिव जल्द ही आपसे संपर्क करेंगे।\n📍 *AVISHA by WER1 Group*",
+        "confirmed_visit": "✅ *आपकी साइट विज़िट कन्फर्म हो गई है!*\n\n📅 *तारीख:* {date_str}\n⏰ *समय:* {time_slot}\n📍 *लोकेशन:* {maps_url}\n\n🗓 *Google Calendar में जोड़ें:*\n{gcal_url}\n\n*AVISHA by WER1 Group* में आपका स्वागत है! 🙏",
+        "confirmed_call": "✅ आपका कॉल अनुरोध दर्ज कर लिया गया है।\n\nहमारे सेल्स एग्जीक्यूटिव जल्द ही आपसे संपर्क करेंगे।\n📍 *AVISHA by WER1 Group*",
         "brochure_fallback": "📄 *AVISHA Project E-Brochure:*\n{url}\n\nकीमत या साइट विज़िट की जानकारी के लिए कभी भी यहाँ मैसेज करें।",
-        "brochure_pending": "📄 *AVISHA by WER1 Group* का E-Brochure जल्द ही आपके इस नंबर पर शेयर किया जाएगा। हमारी सेल्स टीम आपसे जल्द संपर्क करेगी।"
+        "brochure_pending": "📄 *AVISHA by WER1 Group* का E-Brochure जल्द ही आपके इस नंबर पर शेयर किया जाएगा।"
     }
 }
 
@@ -160,6 +260,75 @@ async def send_whatsapp_buttons(to_phone: str, body_text: str, buttons: list):
         await client.post(url, headers=headers, json=payload)
 
 
+async def send_whatsapp_list(to_phone: str, body_text: str, button_label: str, section_title: str, rows: list):
+    row_titles = " | ".join([r["title"] for r in rows[:6]])
+    log_chat_message(to_phone, "", "bot", f"{body_text}\n[List: {row_titles}]")
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+        return
+    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to_phone,
+        "type": "interactive",
+        "interactive": {
+            "type": "list",
+            "body": {"text": body_text},
+            "action": {
+                "button": button_label[:20],
+                "sections": [{"title": section_title[:24], "rows": rows[:10]}],
+            },
+        },
+    }
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        await client.post(url, headers=headers, json=payload)
+
+
+async def send_date_picker(to_phone: str, lang: str = "en"):
+    today = datetime.now(IST)
+    rows = []
+    for i in range(0, 6):
+        d = today + timedelta(days=i)
+        date_val = d.strftime("%d %b %Y")
+        day_name = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))
+        rows.append({
+            "id": f"vdate_{date_val}",
+            "title": f"{day_name}, {d.strftime('%d %b')}"[:24],
+            "description": date_val,
+        })
+    prompt = "📅 Please select your preferred *Site Visit Date*:"
+    btn = "Choose Date"
+    if lang == "mr":
+        prompt = "📅 कृपया आपली पसंतीची *साइट व्हिजिट तारीख* निवडा:"
+        btn = "तारीख निवडा"
+    elif lang == "hi":
+        prompt = "📅 कृपया अपनी पसंदीदा *साइट विज़िट तारीख* चुनें:"
+        btn = "तारीख चुनें"
+    await send_whatsapp_list(to_phone, prompt, btn, "Available Dates", rows)
+
+
+async def send_time_picker(to_phone: str, selected_date: str, lang: str = "en"):
+    slots = [
+        ("slot_10_12", "10:00 AM - 12:00 PM", "Morning Visit"),
+        ("slot_12_02", "12:00 PM - 2:00 PM", "Mid-day Visit"),
+        ("slot_03_05", "3:00 PM - 5:00 PM", "Afternoon Visit"),
+        ("slot_05_07", "5:00 PM - 7:00 PM", "Evening Visit"),
+    ]
+    rows = [{"id": s[0], "title": s[1], "description": s[2]} for s in slots]
+    prompt = f"⏰ Great! Now choose a *Time Slot* for *{selected_date}*:"
+    btn = "Choose Time"
+    if lang == "mr":
+        prompt = f"⏰ उत्तम! आता *{selected_date}* साठी *वेळ* निवडा:"
+        btn = "वेळ निवडा"
+    elif lang == "hi":
+        prompt = f"⏰ बढ़िया! अब *{selected_date}* के लिए *समय* चुनें:"
+        btn = "समय चुनें"
+    await send_whatsapp_list(to_phone, prompt, btn, "Time Slots", rows)
+
+
 async def send_brochure(to_phone: str, lang: str = "en"):
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
@@ -169,14 +338,12 @@ async def send_brochure(to_phone: str, lang: str = "en"):
     auth_headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
 
     pdf_bytes = None
-    # 1. Local GitHub/Render folder madhun PDF vacha
     for local_name in ["Avisha_Brochure.pdf", "AVISHA_Project_Brochure.pdf"]:
         if os.path.exists(local_name):
             with open(local_name, "rb") as f:
                 pdf_bytes = f.read()
             break
 
-    # 2. Local nasel tar URL varun download kara
     if not pdf_bytes and BROCHURE_PDF_URL and BROCHURE_PDF_URL.startswith("http"):
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
             r = await client.get(BROCHURE_PDF_URL)
@@ -186,7 +353,6 @@ async def send_brochure(to_phone: str, lang: str = "en"):
     if pdf_bytes:
         log_chat_message(to_phone, "", "bot", "📄 [Sent Avisha_Brochure.pdf]")
         async with httpx.AsyncClient(timeout=30.0) as client:
-            # Explicit 'application/pdf' mule WhatsApp var BIN yenar nahi
             up_resp = await client.post(
                 media_url,
                 headers=auth_headers,
@@ -212,7 +378,6 @@ async def send_brochure(to_phone: str, lang: str = "en"):
                 )
                 return
 
-    # Fallback
     if BROCHURE_PDF_URL:
         await send_whatsapp_text(to_phone, t["brochure_fallback"].format(url=BROCHURE_PDF_URL))
     else:
@@ -238,6 +403,18 @@ async def fetch_leads_from_sheet():
         try:
             data = resp.json()
             return data.get("leads", [])
+        except Exception:
+            return []
+
+
+async def fetch_inventory_from_sheet():
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return []
+    url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=inventory"
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        resp = await client.get(url)
+        try:
+            return resp.json().get("inventory", [])
         except Exception:
             return []
 
@@ -268,34 +445,17 @@ async def serve_app_icon():
 
 @app.get("/manifest.json")
 async def crm_manifest():
-    if os.path.exists("icon.jpeg"):
-        icon_src = "/icon.jpeg"
-        icon_type = "image/jpeg"
-    elif os.path.exists("icon.png"):
-        icon_src = "/icon.png"
-        icon_type = "image/png"
-    else:
-        icon_src = "https://cdn-icons-png.flaticon.com/512/3135/3135715.png"
-        icon_type = "image/png"
-
-    return JSONResponse(
-        content={
-            "name": "Avisha CRM",
-            "short_name": "Avisha CRM",
-            "start_url": "/crm",
-            "display": "standalone",
-            "background_color": "#ffffff",
-            "theme_color": "#0f172a",
-            "icons": [
-                {
-                    "src": icon_src,
-                    "sizes": "512x512",
-                    "type": icon_type,
-                    "purpose": "any maskable",
-                }
-            ],
-        }
-    )
+    icon_src = "/icon.jpeg" if os.path.exists("icon.jpeg") else ("/icon.png" if os.path.exists("icon.png") else "https://cdn-icons-png.flaticon.com/512/3135/3135715.png")
+    icon_type = "image/jpeg" if icon_src.endswith(".jpeg") else "image/png"
+    return JSONResponse(content={
+        "name": "Avisha CRM",
+        "short_name": "Avisha CRM",
+        "start_url": "/crm",
+        "display": "standalone",
+        "background_color": "#ffffff",
+        "theme_color": "#0f172a",
+        "icons": [{"src": icon_src, "sizes": "512x512", "type": icon_type, "purpose": "any maskable"}],
+    })
 
 
 # ---------------------------------------------------------
@@ -341,11 +501,15 @@ async def handle_whatsapp_message(request: Request):
                         if interactive.get("type") == "button_reply":
                             button_id = interactive.get("button_reply", {}).get("id", "")
                             text_body = interactive.get("button_reply", {}).get("title", "")
+                        elif interactive.get("type") == "list_reply":
+                            button_id = interactive.get("list_reply", {}).get("id", "")
+                            text_body = interactive.get("list_reply", {}).get("title", "")
                     else:
                         text_body = f"[{msg_type.upper()} attachment]"
 
                     log_chat_message(from_phone, profile_name, "customer", text_body)
 
+                    # Live alerts FAKTA 1 ADMIN_ALERT_PHONE var jatil
                     clean_ph = re.sub(r"\D", "", from_phone)
                     admin_ph = re.sub(r"\D", "", ADMIN_ALERT_PHONE)
                     if len(admin_ph) == 10:
@@ -376,7 +540,71 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         phone, {"step": "start", "name": name, "req": "-", "budget": "-", "lang": "en"}
     )
     lower_text = text.lower()
+    lang = session.get("lang", "en")
+    t = MESSAGES.get(lang, MESSAGES["en"])
 
+    # A. Handle Date Selection (List Reply)
+    if button_id.startswith("vdate_"):
+        selected_date = button_id.replace("vdate_", "").strip()
+        session["visit_date"] = selected_date
+        session["step"] = "picked_date"
+        user_sessions[phone] = session
+        await send_time_picker(phone, selected_date, lang)
+        return
+
+    # B. Handle Time Slot Selection (List Reply)
+    if button_id.startswith("slot_"):
+        date_str = session.get("visit_date", (datetime.now(IST) + timedelta(days=1)).strftime("%d %b %Y"))
+        time_slot = text or "10:00 AM - 12:00 PM"
+        visit_full = f"{date_str}, {time_slot}"
+        gcal_url = make_gcal_link(date_str, time_slot, session.get("name", name))
+
+        await sync_lead_to_sheet({
+            "action": "upsert",
+            "name": session.get("name", name),
+            "phone": phone,
+            "requirement": session.get("req", "-"),
+            "budget": session.get("budget", "-"),
+            "visit_date": visit_full,
+            "lead_status": "Site Visit Scheduled",
+            "temperature": "Hot",
+            "notes": f"Booked Slot: {visit_full} ({lang.upper()})",
+        })
+        session["step"] = "completed"
+        user_sessions[phone] = session
+
+        await send_whatsapp_text(
+            phone,
+            t["confirmed_visit"].format(
+                date_str=date_str,
+                time_slot=time_slot,
+                maps_url=SITE_MAPS_URL,
+                gcal_url=gcal_url,
+            ),
+        )
+        return
+
+    # C. Trigger Site Visit Date Picker
+    if button_id in ["pick_visit_date", "visit_weekend", "visit_tomorrow"] or "visit" in lower_text or "व्हिजिट" in lower_text or "विज़िट" in lower_text:
+        await send_date_picker(phone, lang)
+        return
+
+    # D. Callback Request
+    if button_id == "call_me":
+        await sync_lead_to_sheet({
+            "action": "upsert",
+            "name": session.get("name", name),
+            "phone": phone,
+            "requirement": session.get("req", "-"),
+            "budget": session.get("budget", "-"),
+            "lead_status": "Contacted",
+            "temperature": "Hot",
+            "notes": f"Requested Callback ({lang.upper()})",
+        })
+        await send_whatsapp_text(phone, t["confirmed_call"])
+        return
+
+    # E. Language Selection
     if button_id in ["lang_en", "lang_mr", "lang_hi"] or lower_text in ["english", "मराठी", "marathi", "हिंदी", "hindi"]:
         if button_id == "lang_mr" or lower_text in ["मराठी", "marathi"]:
             lang = "mr"
@@ -384,11 +612,9 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
             lang = "hi"
         else:
             lang = "en"
-
         session["lang"] = lang
         session["step"] = "asked_bhk"
         user_sessions[phone] = session
-
         t = MESSAGES[lang]
         await send_whatsapp_buttons(
             phone,
@@ -401,36 +627,27 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         )
         return
 
-    lang = session.get("lang", "en")
-    t = MESSAGES.get(lang, MESSAGES["en"])
-
-    if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(
-        k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]
-    ):
+    # F. BHK Selection
+    if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]):
         if "2.5" in lower_text or button_id == "req_2_5bhk":
             req = "2.5 BHK"
         elif "3" in lower_text or button_id == "req_3bhk":
             req = "3 BHK"
         else:
             req = "2 BHK"
-
         session["req"] = req
         session["step"] = "asked_budget"
         user_sessions[phone] = session
-
-        await sync_lead_to_sheet(
-            {
-                "action": "upsert",
-                "name": session["name"],
-                "phone": phone,
-                "requirement": req,
-                "campaign": "WhatsApp Bot",
-                "lead_status": "New Lead",
-                "temperature": "Warm",
-                "notes": f"Selected {req} ({lang.upper()})",
-            }
-        )
-
+        await sync_lead_to_sheet({
+            "action": "upsert",
+            "name": session["name"],
+            "phone": phone,
+            "requirement": req,
+            "campaign": "WhatsApp Bot",
+            "lead_status": "New Lead",
+            "temperature": "Warm",
+            "notes": f"Selected {req} ({lang.upper()})",
+        })
         await send_whatsapp_buttons(
             phone,
             t["ask_budget"].format(name=session["name"], req=req),
@@ -442,6 +659,7 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         )
         return
 
+    # G. Budget Selection
     if button_id in ["bud_70_80", "bud_80_1cr", "bud_1cr_120"] or session.get("step") == "asked_budget":
         if button_id == "bud_70_80" or "70" in lower_text:
             budget = "70L - 80L"
@@ -451,94 +669,55 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
             budget = "1 Cr - 1.20 Cr"
         else:
             budget = text if text else "70L - 80L"
-
         session["budget"] = budget
         session["step"] = "asked_visit"
         user_sessions[phone] = session
-
-        await sync_lead_to_sheet(
-            {
-                "action": "upsert",
-                "name": session["name"],
-                "phone": phone,
-                "requirement": session.get("req", "-"),
-                "budget": budget,
-                "campaign": "WhatsApp Bot",
-                "lead_status": "New Lead",
-                "temperature": "Hot",
-                "notes": f"Config: {session.get('req', '-')} | Budget: {budget} ({lang.upper()})",
-            }
-        )
-
+        await sync_lead_to_sheet({
+            "action": "upsert",
+            "name": session["name"],
+            "phone": phone,
+            "requirement": session.get("req", "-"),
+            "budget": budget,
+            "campaign": "WhatsApp Bot",
+            "lead_status": "New Lead",
+            "temperature": "Hot",
+            "notes": f"Config: {session.get('req', '-')} | Budget: {budget} ({lang.upper()})",
+        })
         await send_brochure(phone, lang)
         await send_whatsapp_buttons(
             phone,
             t["brochure_sent"].format(name=session["name"], req=session.get("req", "-"), budget=budget),
             [
-                {"id": "visit_weekend", "title": t["btn_weekend"]},
-                {"id": "visit_tomorrow", "title": t["btn_tomorrow"]},
+                {"id": "pick_visit_date", "title": t["btn_pick_date"]},
                 {"id": "call_me", "title": t["btn_call"]},
             ],
         )
         return
 
+    # H. Brochure Keyword
     if "brochure" in lower_text or "pdf" in lower_text or button_id == "get_brochure":
-        await sync_lead_to_sheet(
-            {
-                "action": "upsert",
-                "name": session["name"],
-                "phone": phone,
-                "campaign": "WhatsApp Bot",
-                "notes": f"Requested Brochure ({lang.upper()})",
-            }
-        )
+        await sync_lead_to_sheet({
+            "action": "upsert",
+            "name": session["name"],
+            "phone": phone,
+            "campaign": "WhatsApp Bot",
+            "notes": f"Requested Brochure ({lang.upper()})",
+        })
         await send_brochure(phone, lang)
         return
 
-    if button_id in ["visit_weekend", "visit_tomorrow", "call_me"] or session.get("step") == "asked_visit":
-        visit_note = text if text else "Requested Callback"
-        is_visit = "visit" in button_id or any(
-            k in lower_text for k in ["उद्या", "वीकेंड", "tomorrow", "weekend", "कल", "वीकेंड"]
-        )
-        status = "Site Visit Scheduled" if is_visit else "Contacted"
-
-        await sync_lead_to_sheet(
-            {
-                "action": "upsert",
-                "name": session["name"],
-                "phone": phone,
-                "requirement": session.get("req", "-"),
-                "budget": session.get("budget", "-"),
-                "visit_date": visit_note,
-                "lead_status": status,
-                "temperature": "Hot",
-                "notes": f"Budget: {session.get('budget', '-')} | Reply ({lang.upper()}): {visit_note}",
-            }
-        )
-        session["step"] = "completed"
-        user_sessions[phone] = session
-
-        await send_whatsapp_text(
-            phone,
-            t["confirmed"].format(visit_note=visit_note),
-        )
-        return
-
+    # I. Welcome / Language Prompt
     session["step"] = "asked_lang"
     session["name"] = name
     user_sessions[phone] = session
-
-    await sync_lead_to_sheet(
-        {
-            "action": "upsert",
-            "name": name,
-            "phone": phone,
-            "campaign": "WhatsApp Bot",
-            "lead_status": "New Lead",
-            "temperature": "Warm",
-        }
-    )
-
+    await sync_lead_to_sheet({
+        "action": "upsert",
+        "name": name,
+        "phone": phone,
+        "campaign": "WhatsApp Bot",
+        "lead_status": "New Lead",
+        "temperature": "Warm",
+    })
     lang_welcome = (
         f"Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\n"
         "Please select your preferred language:\n"
@@ -582,7 +761,6 @@ async def handle_meta_ads_lead(request: Request):
                         await fetch_and_process_meta_lead(leadgen_id)
     except Exception as e:
         print("Meta Lead Webhook Error:", e)
-
     return JSONResponse(content={"status": "ok"}, status_code=200)
 
 
@@ -595,11 +773,7 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
         data = resp.json()
 
     field_data = data.get("field_data", [])
-    lead_name = "Meta Ad Lead"
-    lead_phone = ""
-    lead_req = "-"
-    lead_budget = "-"
-
+    lead_name, lead_phone, lead_req, lead_budget = "Meta Ad Lead", "", "-", "-"
     for item in field_data:
         fname = item.get("name", "").lower()
         fval = item.get("values", [""])[0]
@@ -611,24 +785,20 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
             lead_req = fval
         elif "budget" in fname or "price" in fname:
             lead_budget = fval
-
     if len(lead_phone) == 10:
         lead_phone = "91" + lead_phone
 
-    await sync_lead_to_sheet(
-        {
-            "action": "upsert",
-            "name": lead_name,
-            "phone": lead_phone,
-            "requirement": lead_req,
-            "budget": lead_budget,
-            "campaign": "Meta Lead Ad",
-            "lead_status": "New Lead",
-            "temperature": "Warm",
-            "notes": f"Lead ID: {leadgen_id}",
-        }
-    )
-
+    await sync_lead_to_sheet({
+        "action": "upsert",
+        "name": lead_name,
+        "phone": lead_phone,
+        "requirement": lead_req,
+        "budget": lead_budget,
+        "campaign": "Meta Lead Ad",
+        "lead_status": "New Lead",
+        "temperature": "Warm",
+        "notes": f"Lead ID: {leadgen_id}",
+    })
     if lead_phone:
         await send_whatsapp_text(
             lead_phone,
@@ -638,32 +808,103 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
 
 
 # ---------------------------------------------------------
-# 4. CUSTOM WEB APP CRM, INVENTORY & LIVE WHATSAPP API
+# 4. DAILY SUMMARY REPORT (3 NUMBERS) & SITE VISIT REMINDER
+# ---------------------------------------------------------
+@app.get("/api/daily-report")
+async def api_daily_report(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    leads = await fetch_leads_from_sheet()
+    inv = await fetch_inventory_from_sheet()
+
+    total_leads = len(leads)
+    hot_leads = sum(1 for l in leads if l.get("temperature") == "Hot")
+    new_leads = sum(1 for l in leads if l.get("lead_status") == "New Lead")
+    visits = sum(1 for l in leads if "Site Visit" in str(l.get("lead_status", "")))
+    booked_leads = sum(1 for l in leads if l.get("lead_status") == "Booked")
+
+    inv_avail = sum(1 for f in inv if f.get("status") == "Available")
+    inv_hold = sum(1 for f in inv if f.get("status") == "Hold")
+    inv_booked = sum(1 for f in inv if f.get("status") == "Booked")
+
+    report_text = (
+        f"📊 *AVISHA Daily Summary Report*\n"
+        f"📅 _{now_ist_str()}_\n\n"
+        f"*Leads Overview:*\n"
+        f"• Total Leads: *{total_leads}*\n"
+        f"• 🔥 Hot Leads: *{hot_leads}*\n"
+        f"• 🆕 New Leads: *{new_leads}*\n"
+        f"• 📍 Site Visits: *{visits}*\n"
+        f"• 🏆 Booked: *{booked_leads}*\n\n"
+        f"*48-Flat Inventory:*\n"
+        f"• ✅ Available: *{inv_avail}*\n"
+        f"• ⏳ Hold: *{inv_hold}*\n"
+        f"• 🔒 Booked/Sold: *{inv_booked}*\n\n"
+        f"👉 Open CRM: https://avisha-whatsapp-bot.onrender.com/crm"
+    )
+
+    raw_phones = DAILY_REPORT_PHONES if DAILY_REPORT_PHONES.strip() else ADMIN_ALERT_PHONE
+    target_phones = []
+    for p in raw_phones.split(","):
+        clean_p = re.sub(r"\D", "", p.strip())
+        if len(clean_p) == 10:
+            clean_p = "91" + clean_p
+        if clean_p and clean_p not in target_phones:
+            target_phones.append(clean_p)
+
+    sent_count = 0
+    for ph in target_phones:
+        ok = await send_whatsapp_text(ph, report_text, sender_role="bot", log_to_crm=False)
+        if ok:
+            sent_count += 1
+
+    return {
+        "status": "sent" if sent_count > 0 else "no_phones",
+        "sent_count": sent_count,
+        "report": report_text,
+    }
+
+
+@app.post("/api/leads/remind")
+async def api_send_visit_reminder(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = re.sub(r"\D", "", str(body.get("phone", "")))
+    if len(phone) == 10:
+        phone = "91" + phone
+    name = body.get("name", "Sir/Madam")
+    visit_date = body.get("visit_date", "-")
+    if not phone:
+        return JSONResponse(content={"error": "Missing phone"}, status_code=400)
+
+    if visit_date and visit_date != "-":
+        msg = (
+            f"Hello *{name}*! 🙏\n\n"
+            f"This is a friendly reminder for your upcoming *Site Visit* at *AVISHA by WER1 Group*:\n"
+            f"📅 *Schedule:* {visit_date}\n"
+            f"📍 *Google Maps Location:* {SITE_MAPS_URL}\n\n"
+            f"Looking forward to welcoming you! Feel free to reply if you need any help with directions."
+        )
+    else:
+        msg = (
+            f"Hello *{name}*! 🙏\n\n"
+            f"Thank you for your interest in *AVISHA by WER1 Group* (2, 2.5 & 3 BHK Residences, Chinchwad).\n"
+            f"Would you like to visit our site this week? Reply *Visit* to book your preferred date & time slot!\n\n"
+            f"📍 *Location:* {SITE_MAPS_URL}"
+        )
+    ok = await send_whatsapp_text(phone, msg, sender_role="agent")
+    return {"status": "sent" if ok else "failed"}
+
+
+# ---------------------------------------------------------
+# 5. CUSTOM WEB APP CRM, INVENTORY & LIVE WHATSAPP API
 # ---------------------------------------------------------
 @app.get("/api/leads")
 async def api_get_leads(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     leads = await fetch_leads_from_sheet()
-    for l in leads:
-        ph = re.sub(r"\D", "", str(l.get("phone", "")))
-        if ph and ph not in chat_threads:
-            chat_threads[ph] = {
-                "phone": ph,
-                "name": l.get("name") or "Lead",
-                "bot_paused": False,
-                "last_time": str(l.get("date", ""))[:11],
-                "last_seq": 0,
-                "unread": 0,
-                "messages": [
-                    {
-                        "seq": 0,
-                        "sender": "bot",
-                        "text": f"Lead synced ({l.get('requirement', '-')} | Budget: {l.get('budget', '-')}). Notes: {l.get('notes', '-')}",
-                        "time": str(l.get("date", "")),
-                    }
-                ],
-            }
     return {"leads": leads}
 
 
@@ -671,15 +912,8 @@ async def api_get_leads(pwd: str = Query("")):
 async def api_get_inventory(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    if not GOOGLE_SHEET_WEBHOOK_URL:
-        return {"inventory": []}
-    url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=inventory"
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        resp = await client.get(url)
-        try:
-            return resp.json()
-        except Exception:
-            return {"inventory": []}
+    inv = await fetch_inventory_from_sheet()
+    return {"inventory": inv}
 
 
 @app.post("/api/inventory/update")
@@ -704,6 +938,8 @@ async def api_update_inventory(request: Request):
 async def api_get_chats(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    if not chats_hydrated:
+        await hydrate_chats_from_sheet()
     sorted_threads = sorted(
         chat_threads.values(),
         key=lambda x: x.get("last_seq", 0),
@@ -728,18 +964,15 @@ async def api_send_chat(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-
     phone = re.sub(r"\D", "", body.get("phone", ""))
     if len(phone) == 10:
         phone = "91" + phone
     message = body.get("message", "").strip()
     if not phone or not message:
         return JSONResponse(content={"error": "Missing phone or message"}, status_code=400)
-
     if phone in chat_threads:
         chat_threads[phone]["bot_paused"] = True
         chat_threads[phone]["unread"] = 0
-
     ok = await send_whatsapp_text(phone, message, sender_role="agent")
     return {"status": "sent" if ok else "logged", "thread": chat_threads.get(phone)}
 
@@ -754,11 +987,9 @@ async def api_send_chat_media(
 ):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-
     clean_phone = re.sub(r"\D", "", phone)
     if len(clean_phone) == 10:
         clean_phone = "91" + clean_phone
-
     if not clean_phone or not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return JSONResponse(content={"error": "Missing config or phone"}, status_code=400)
 
@@ -777,22 +1008,11 @@ async def api_send_chat_media(
         if up_resp.status_code >= 400:
             return JSONResponse(content={"error": "Media upload failed", "details": up_resp.text}, status_code=400)
         media_id = up_resp.json().get("id")
-
         msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
         if is_image:
-            payload = {
-                "messaging_product": "whatsapp",
-                "to": clean_phone,
-                "type": "image",
-                "image": {"id": media_id, "caption": caption},
-            }
+            payload = {"messaging_product": "whatsapp", "to": clean_phone, "type": "image", "image": {"id": media_id, "caption": caption}}
         else:
-            payload = {
-                "messaging_product": "whatsapp",
-                "to": clean_phone,
-                "type": "document",
-                "document": {"id": media_id, "filename": filename, "caption": caption},
-            }
+            payload = {"messaging_product": "whatsapp", "to": clean_phone, "type": "document", "document": {"id": media_id, "filename": filename, "caption": caption}}
         send_resp = await client.post(
             msg_url,
             headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"},
@@ -802,7 +1022,6 @@ async def api_send_chat_media(
     if clean_phone in chat_threads:
         chat_threads[clean_phone]["bot_paused"] = True
         chat_threads[clean_phone]["unread"] = 0
-
     label = f"📎 Sent file: {filename}" + (f"\n{caption}" if caption else "")
     log_chat_message(clean_phone, name, "agent", label)
     return {"status": "sent" if send_resp.status_code < 400 else "error"}
@@ -825,18 +1044,15 @@ async def api_update_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-
-    res = await sync_lead_to_sheet(
-        {
-            "action": "update_status",
-            "row": body.get("row"),
-            "lead_status": body.get("status"),
-            "temperature": body.get("temperature"),
-            "budget": body.get("budget"),
-            "visit_date": body.get("visit_date"),
-            "notes": body.get("notes"),
-        }
-    )
+    res = await sync_lead_to_sheet({
+        "action": "update_status",
+        "row": body.get("row"),
+        "lead_status": body.get("status"),
+        "temperature": body.get("temperature"),
+        "budget": body.get("budget"),
+        "visit_date": body.get("visit_date"),
+        "notes": body.get("notes"),
+    })
     return res
 
 
@@ -845,20 +1061,12 @@ async def api_delete_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-
     clean_phone = re.sub(r"\D", "", str(body.get("phone", "")))
     if clean_phone in chat_threads:
         del chat_threads[clean_phone]
     if clean_phone in user_sessions:
         del user_sessions[clean_phone]
-
-    res = await sync_lead_to_sheet(
-        {
-            "action": "delete",
-            "row": body.get("row"),
-            "phone": clean_phone,
-        }
-    )
+    res = await sync_lead_to_sheet({"action": "delete", "row": body.get("row"), "phone": clean_phone})
     return res
 
 
@@ -867,25 +1075,21 @@ async def api_add_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-
     phone = re.sub(r"\D", "", body.get("phone", ""))
     if len(phone) == 10:
         phone = "91" + phone
-
-    res = await sync_lead_to_sheet(
-        {
-            "action": "upsert",
-            "name": body.get("name", "Walk-in / Call Lead"),
-            "phone": phone,
-            "requirement": body.get("requirement", "-"),
-            "budget": body.get("budget", "-"),
-            "campaign": body.get("source", "Manual CRM"),
-            "visit_date": body.get("visit_date", "-"),
-            "lead_status": body.get("status", "New Lead"),
-            "temperature": body.get("temperature", "Warm"),
-            "notes": body.get("notes", ""),
-        }
-    )
+    res = await sync_lead_to_sheet({
+        "action": "upsert",
+        "name": body.get("name", "Walk-in / Call Lead"),
+        "phone": phone,
+        "requirement": body.get("requirement", "-"),
+        "budget": body.get("budget", "-"),
+        "campaign": body.get("source", "Manual CRM"),
+        "visit_date": body.get("visit_date", "-"),
+        "lead_status": body.get("status", "New Lead"),
+        "temperature": body.get("temperature", "Warm"),
+        "notes": body.get("notes", ""),
+    })
     return res
 
 
@@ -946,32 +1150,25 @@ async def crm_dashboard():
         <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-xl bg-white p-0.5 object-contain" />
         <div>
           <h1 class="text-lg sm:text-xl font-bold tracking-wide">Avisha CRM</h1>
-          <p class="text-[11px] text-slate-300">IST Live Synced • Leads, 48 Flats & Bot</p>
+          <p class="text-[11px] text-slate-300">IST Live Synced • Chats Saved in Sheet</p>
         </div>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs sm:text-sm px-3 py-2 rounded-xl">
-          📊 Leads
-        </button>
-        <button id="tabInvBtn" onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-500">
-          🏢 Inventory
-        </button>
-        <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-emerald-500">
+      <div class="flex flex-wrap gap-1.5">
+        <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs px-3 py-2 rounded-xl">📊 Leads</button>
+        <button id="tabInvBtn" onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-amber-500">🏢 Inventory</button>
+        <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-emerald-500">
           💬 Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
         </button>
-        <button id="notifBtn" onclick="enableNotifications()" class="bg-indigo-600 text-white font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-indigo-500">
-          🔔 Alerts
-        </button>
-        <button onclick="openAddModal()" class="bg-amber-400 text-slate-950 font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-amber-300">
-          + Add Lead
-        </button>
-        <button onclick="refreshAll()" class="bg-slate-700 text-white text-xs sm:text-sm px-3 py-2 rounded-xl hover:bg-slate-600">
-          ↻
-        </button>
+        <button onclick="sendDailyReport()" class="bg-purple-600 text-white font-semibold text-xs px-3 py-2 rounded-xl hover:bg-purple-500" title="Send Summary Report to 3 Numbers">📋 Report</button>
+        <button onclick="exportLeadsCSV()" class="bg-sky-600 text-white font-semibold text-xs px-3 py-2 rounded-xl hover:bg-sky-500" title="Download Leads Excel/CSV">⬇️ Leads</button>
+        <button onclick="exportInventoryCSV()" class="bg-teal-600 text-white font-semibold text-xs px-3 py-2 rounded-xl hover:bg-teal-500" title="Download Inventory Excel/CSV">⬇️ Inv</button>
+        <button id="notifBtn" onclick="enableNotifications()" class="bg-indigo-600 text-white font-semibold text-xs px-2.5 py-2 rounded-xl hover:bg-indigo-500">🔔</button>
+        <button onclick="openAddModal()" class="bg-amber-400 text-slate-950 font-semibold text-xs px-3 py-2 rounded-xl hover:bg-amber-300">+ Lead</button>
+        <button onclick="refreshAll()" class="bg-slate-700 text-white text-xs px-2.5 py-2 rounded-xl hover:bg-slate-600">↻</button>
       </div>
     </div>
 
-    <!-- VIEW 1: LEADS & GRAPHS (DEFAULT) -->
+    <!-- VIEW 1: LEADS & GRAPHS -->
     <div id="leadsView">
       <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
         <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
@@ -1046,7 +1243,7 @@ async def crm_dashboard():
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
     </div>
 
-    <!-- VIEW 2: FLAT INVENTORY (48 FLATS, 2x2 BUTTERFLY FLOOR PLAN) -->
+    <!-- VIEW 2: FLAT INVENTORY + SUMMARY CHARTS -->
     <div id="inventoryView" class="hidden">
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
         <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
@@ -1064,6 +1261,18 @@ async def crm_dashboard():
         <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
           <p class="text-xs text-rose-700 font-semibold">🔒 Booked / Sold</p>
           <p id="invBooked" class="text-2xl font-bold text-rose-600">0</p>
+        </div>
+      </div>
+
+      <!-- Inventory Summary Charts -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Overall Inventory Status (48 Flats)</h3>
+          <div class="w-48 h-48"><canvas id="invStatusChart"></canvas></div>
+        </div>
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Availability by Configuration</h3>
+          <div class="w-full h-48"><canvas id="invConfigChart"></canvas></div>
         </div>
       </div>
 
@@ -1161,7 +1370,7 @@ async def crm_dashboard():
             <option value="Reference">Reference</option>
           </select>
         </div>
-        <input id="mVisit" type="text" placeholder="Visit Date (e.g. 20-Dec-2026)" class="w-full border rounded-xl px-3 py-2" />
+        <input id="mVisit" type="text" placeholder="Visit Date (e.g. 20 Dec 2026, 10 AM)" class="w-full border rounded-xl px-3 py-2" />
         <input id="mNotes" type="text" placeholder="Notes / Remarks" class="w-full border rounded-xl px-3 py-2" />
       </div>
       <div class="flex justify-end gap-2 mt-4">
@@ -1213,6 +1422,59 @@ async def crm_dashboard():
 
   if (crmPwd) verifyAndStart(crmPwd);
 
+  function downloadCSV(filename, headers, rows) {
+    const csvLines = [headers.join(",")];
+    rows.forEach(r => {
+      const escaped = r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`);
+      csvLines.push(escaped.join(","));
+    });
+    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  function exportLeadsCSV() {
+    if (!allLeads.length) return alert("No leads to export.");
+    const headers = ["Row", "Date", "Name", "Phone", "Requirement", "Budget", "Source", "Visit Date", "Status", "Temperature", "Notes"];
+    const rows = allLeads.map(l => [l.row, l.date, l.name, l.phone, l.requirement, l.budget, l.source, l.visit_date, l.status, l.temperature, l.notes]);
+    downloadCSV("Avisha_Leads_Export.csv", headers, rows);
+  }
+
+  async function exportInventoryCSV() {
+    if (!allInventory.length) await loadInventory();
+    if (!allInventory.length) return alert("No inventory data to export.");
+    const headers = ["Floor", "Flat No", "Config", "Carpet (sq.ft)", "Status", "Buyer Name", "Buyer Phone", "Booking Date", "Price/Token", "Notes"];
+    const rows = allInventory.map(f => [f.floor, f.flat_no, f.config, f.carpet, f.status, f.buyer_name, f.buyer_phone, f.booking_date, f.price_token, f.notes]);
+    downloadCSV("Avisha_Inventory_Export.csv", headers, rows);
+  }
+
+  async function sendDailyReport() {
+    const res = await fetch(`/api/daily-report?pwd=${encodeURIComponent(crmPwd)}`);
+    const data = await res.json();
+    if (data.status === "sent") alert(`✅ Daily Summary Report sent to ${data.sent_count} WhatsApp number(s)!`);
+    else alert("Report generated (set DAILY_REPORT_PHONES in Render to receive on WhatsApp):\n\n" + (data.report || ""));
+  }
+
+  async function sendReminder(phone, name, visitDate) {
+    if (!confirm(`Send Site Visit Reminder / Follow-up to ${name} (+${phone})?`)) return;
+    const res = await fetch("/api/leads/remind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone, name, visit_date: visitDate })
+    });
+    if (res.status === 200) {
+      alert(`✅ Reminder sent to ${name}!`);
+      loadChats();
+    } else {
+      alert("Failed to send reminder.");
+    }
+  }
+
   function playAlertBeep() {
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1236,7 +1498,7 @@ async def crm_dashboard():
       Notification.requestPermission().then(perm => {
         const btn = document.getElementById("notifBtn");
         if (perm === "granted") {
-          btn.innerText = "🔔 Alerts ON";
+          btn.innerText = "🔔 ON";
           btn.classList.replace("bg-indigo-600", "bg-emerald-700");
         }
       });
@@ -1252,12 +1514,8 @@ async def crm_dashboard():
     const banner = document.getElementById("toastBanner");
     banner.classList.remove("hidden");
     setTimeout(() => banner.classList.add("hidden"), 8000);
-
     if ("Notification" in window && Notification.permission === "granted") {
-      new Notification(`New WhatsApp: ${toastName}`, {
-        body: msgText,
-        icon: "/icon.jpeg"
-      });
+      new Notification(`New WhatsApp: ${toastName}`, { body: msgText, icon: "/icon.jpeg" });
     }
   }
 
@@ -1266,9 +1524,7 @@ async def crm_dashboard():
     if (toastPhone) openLeadChat(toastPhone, toastName);
   }
 
-  function login() {
-    verifyAndStart(document.getElementById("pwdInput").value.trim());
-  }
+  function login() { verifyAndStart(document.getElementById("pwdInput").value.trim()); }
 
   function formatIstDate(raw) {
     if (!raw) return "";
@@ -1276,15 +1532,7 @@ async def crm_dashboard():
     if (s.includes("GMT") || s.includes("Standard Time")) {
       const d = new Date(s);
       if (!isNaN(d.getTime())) {
-        return d.toLocaleString("en-IN", {
-          timeZone: "Asia/Kolkata",
-          day: "2-digit",
-          month: "short",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: true
-        });
+        return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
       }
     }
     return s;
@@ -1309,11 +1557,6 @@ async def crm_dashboard():
       localStorage.setItem("avisha_crm_pwd", pwd);
       document.getElementById("loginBox").classList.add("hidden");
       document.getElementById("crmApp").classList.remove("hidden");
-      if ("Notification" in window && Notification.permission === "granted") {
-        const btn = document.getElementById("notifBtn");
-        btn.innerText = "🔔 Alerts ON";
-        btn.classList.replace("bg-indigo-600", "bg-emerald-700");
-      }
       const data = await res.json();
       allLeads = (data.leads || []).map(normalizeLead).sort((a, b) => (a.row || 9999) - (b.row || 9999));
       updateStatsAndCharts();
@@ -1345,7 +1588,6 @@ async def crm_dashboard():
     document.getElementById("leadsView").classList.add("hidden");
     document.getElementById("inventoryView").classList.add("hidden");
     document.getElementById("chatView").classList.add("hidden");
-
     if (tab === "inventory") {
       document.getElementById("inventoryView").classList.remove("hidden");
       loadInventory();
@@ -1357,7 +1599,6 @@ async def crm_dashboard():
     }
   }
 
-  // ---------- INVENTORY FUNCTIONS (2x2 BUTTERFLY FLOOR PLAN) ----------
   async function loadInventory() {
     if (!crmPwd) return;
     const res = await fetch(`/api/inventory?pwd=${encodeURIComponent(crmPwd)}`);
@@ -1379,12 +1620,51 @@ async def crm_dashboard():
     renderInventory();
   }
 
+  function updateInventoryCharts() {
+    const avail = allInventory.filter(f => f.status === "Available").length;
+    const hold = allInventory.filter(f => f.status === "Hold").length;
+    const booked = allInventory.filter(f => f.status === "Booked").length;
+
+    renderDonut(
+      "invStatusChart",
+      ["Available", "Hold", "Booked"],
+      [avail, hold, booked],
+      ["#10b981", "#f59e0b", "#f43f5e"]
+    );
+
+    const configs = ["2 BHK", "2.5 BHK", "3 BHK"];
+    const cAvail = configs.map(c => allInventory.filter(f => (f.config || "").includes(c) && (c !== "2 BHK" || !(f.config || "").includes("2.5")) && f.status === "Available").length);
+    const cHold = configs.map(c => allInventory.filter(f => (f.config || "").includes(c) && (c !== "2 BHK" || !(f.config || "").includes("2.5")) && f.status === "Hold").length);
+    const cBooked = configs.map(c => allInventory.filter(f => (f.config || "").includes(c) && (c !== "2 BHK" || !(f.config || "").includes("2.5")) && f.status === "Booked").length);
+
+    const ctx = document.getElementById("invConfigChart").getContext("2d");
+    if (charts["invConfigChart"]) charts["invConfigChart"].destroy();
+    charts["invConfigChart"] = new Chart(ctx, {
+      type: "bar",
+      data: {
+        labels: configs,
+        datasets: [
+          { label: "Available", data: cAvail, backgroundColor: "#10b981" },
+          { label: "Hold", data: cHold, backgroundColor: "#f59e0b" },
+          { label: "Booked", data: cBooked, backgroundColor: "#f43f5e" }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, ticks: { stepSize: 4 } } },
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } }
+      }
+    });
+  }
+
   function renderInventory() {
     const stFilter = document.getElementById("invStatusFilter").value;
     document.getElementById("invTotal").innerText = allInventory.length || 48;
     document.getElementById("invAvail").innerText = allInventory.filter(f => f.status === "Available").length;
     document.getElementById("invHold").innerText = allInventory.filter(f => f.status === "Hold").length;
     document.getElementById("invBooked").innerText = allInventory.filter(f => f.status === "Booked").length;
+    updateInventoryCharts();
 
     const filtered = allInventory.filter(f => {
       const matchCarpet = invCarpetFilter === "ALL" || String(f.carpet).includes(invCarpetFilter);
@@ -1394,104 +1674,55 @@ async def crm_dashboard():
 
     const container = document.getElementById("inventoryList");
     if (!filtered.length) {
-      container.innerHTML = `<div class="bg-white p-6 rounded-2xl text-center text-slate-400">No flats found. Check Google Sheet 'Inventory' tab & Apps Script URL.</div>`;
+      container.innerHTML = `<div class="bg-white p-6 rounded-2xl text-center text-slate-400">No flats found.</div>`;
       return;
     }
 
     function makeFlatCard(f, posLabel) {
-      if (!f) {
-        return `<div class="border-2 border-dashed border-slate-200 rounded-2xl p-3 bg-slate-50/50 text-center text-[11px] text-slate-300 flex items-center justify-center min-h-[92px]">—</div>`;
-      }
+      if (!f) return `<div class="border-2 border-dashed border-slate-200 rounded-2xl p-3 bg-slate-50/50 text-center text-[11px] text-slate-300 flex items-center justify-center min-h-[92px]">—</div>`;
       let cls = "bg-emerald-50 border-emerald-400 text-emerald-950";
       let badge = "bg-emerald-600 text-white";
-      if (f.status === "Hold") {
-        cls = "bg-amber-50 border-amber-400 text-amber-950";
-        badge = "bg-amber-500 text-slate-950";
-      } else if (f.status === "Booked") {
-        cls = "bg-rose-50 border-rose-400 text-rose-950";
-        badge = "bg-rose-600 text-white";
-      }
-
+      if (f.status === "Hold") { cls = "bg-amber-50 border-amber-400 text-amber-950"; badge = "bg-amber-500 text-slate-950"; }
+      else if (f.status === "Booked") { cls = "bg-rose-50 border-rose-400 text-rose-950"; badge = "bg-rose-600 text-white"; }
       return `
         <div onclick="openInvModal(${f.row_index})" class="${cls} border-2 rounded-2xl p-3 cursor-pointer hover:shadow-md transition-all flex flex-col justify-between gap-1 min-h-[92px]">
           <div class="flex justify-between items-start gap-1">
-            <div>
-              <span class="text-[9px] font-bold uppercase tracking-wider opacity-60 block">${posLabel}</span>
-              <span class="text-base font-extrabold leading-tight">${f.flat_no}</span>
-            </div>
+            <div><span class="text-[9px] font-bold uppercase tracking-wider opacity-60 block">${posLabel}</span><span class="text-base font-extrabold leading-tight">${f.flat_no}</span></div>
             <span class="${badge} text-[9px] font-bold uppercase px-2 py-0.5 rounded-full">${f.status}</span>
           </div>
           <p class="text-[11px] font-semibold">${f.config} • ${f.carpet} sq.ft</p>
-          ${f.buyer_name
-            ? `<p class="text-[11px] font-bold truncate">👤 ${f.buyer_name}</p>`
-            : `<p class="text-[10px] opacity-60">Tap to edit / book</p>`}
-        </div>
-      `;
+          ${f.buyer_name ? `<p class="text-[11px] font-bold truncate">👤 ${f.buyer_name}</p>` : `<p class="text-[10px] opacity-60">Tap to edit / book</p>`}
+        </div>`;
     }
 
     const floors = {};
-    filtered.forEach(f => {
-      const fl = f.floor || "Other";
-      if (!floors[fl]) floors[fl] = [];
-      floors[fl].push(f);
-    });
-
-    const floorNames = Object.keys(floors).sort((a, b) => {
-      const na = parseInt(a) || 99;
-      const nb = parseInt(b) || 99;
-      return na - nb;
-    });
+    filtered.forEach(f => { const fl = f.floor || "Other"; if (!floors[fl]) floors[fl] = []; floors[fl].push(f); });
+    const floorNames = Object.keys(floors).sort((a, b) => (parseInt(a) || 99) - (parseInt(b) || 99));
 
     container.innerHTML = floorNames.map(flName => {
       const list = floors[flName];
       const fNum = parseInt(flName) || 0;
       const isRefugeFloor = (fNum === 8 || fNum === 12);
-
       const f4 = list.find(x => String(x.flat_no).startsWith("4"));
       const f1 = list.find(x => String(x.flat_no).startsWith("1"));
       const f3 = list.find(x => String(x.flat_no).startsWith("3"));
       const f2 = list.find(x => String(x.flat_no).startsWith("2"));
-
       return `
         <div class="bg-white p-3.5 rounded-2xl shadow-sm border ${isRefugeFloor ? 'border-orange-400 ring-1 ring-orange-200' : 'border-slate-200'}">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">
-              ${flName} ${isRefugeFloor ? '— Refuge Floor' : ''}
-            </h3>
-            ${isRefugeFloor
-              ? `<span class="bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-bold px-2.5 py-0.5 rounded-full">🛡️ Refuge Area on ${flName}</span>`
-              : `<span class="text-[10px] text-slate-400 font-semibold">Typical Layout</span>`}
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">${flName} ${isRefugeFloor ? '— Refuge Floor' : ''}</h3>
+            ${isRefugeFloor ? `<span class="bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-bold px-2.5 py-0.5 rounded-full">🛡️ Refuge Area on ${flName}</span>` : `<span class="text-[10px] text-slate-400 font-semibold">Typical Layout</span>`}
           </div>
-
           <div class="grid grid-cols-1 sm:grid-cols-11 gap-2 items-stretch">
-            <div class="sm:col-span-4 flex flex-col gap-2">
-              ${makeFlatCard(f4, "Top-Left • 4 Series")}
-              ${makeFlatCard(f3, "Bottom-Left • 3 Series")}
-            </div>
-
+            <div class="sm:col-span-4 flex flex-col gap-2">${makeFlatCard(f4, "Top-Left • 4 Series")}${makeFlatCard(f3, "Bottom-Left • 3 Series")}</div>
             <div class="sm:col-span-3 flex flex-col justify-between gap-1.5 bg-slate-100 border border-slate-300 rounded-2xl p-2 text-center">
-              <div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-bold text-slate-600">
-                🛗 Lift &amp; Lobby
-              </div>
-              <div class="bg-slate-200/80 border border-slate-300 rounded-xl py-2 text-[10px] font-bold text-slate-700 leading-tight">
-                🪜 Staircase<br/>&amp; Fire Lift
-              </div>
-              ${isRefugeFloor
-                ? `<div class="bg-orange-500 text-white rounded-xl py-1.5 text-[10px] font-extrabold tracking-wide">
-                     🛡️ REFUGE AREA
-                   </div>`
-                : `<div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-semibold text-slate-400">
-                     Lobby Passage
-                   </div>`}
+              <div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-bold text-slate-600">🛗 Lift &amp; Lobby</div>
+              <div class="bg-slate-200/80 border border-slate-300 rounded-xl py-2 text-[10px] font-bold text-slate-700 leading-tight">🪜 Staircase<br/>&amp; Fire Lift</div>
+              ${isRefugeFloor ? `<div class="bg-orange-500 text-white rounded-xl py-1.5 text-[10px] font-extrabold tracking-wide">🛡️ REFUGE AREA</div>` : `<div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-semibold text-slate-400">Lobby Passage</div>`}
             </div>
-
-            <div class="sm:col-span-4 flex flex-col gap-2">
-              ${makeFlatCard(f1, "Top-Right • 1 Series")}
-              ${makeFlatCard(f2, "Bottom-Right • 2 Series")}
-            </div>
+            <div class="sm:col-span-4 flex flex-col gap-2">${makeFlatCard(f1, "Top-Right • 1 Series")}${makeFlatCard(f2, "Bottom-Right • 2 Series")}</div>
           </div>
-        </div>
-      `;
+        </div>`;
     }).join("");
   }
 
@@ -1510,15 +1741,12 @@ async def crm_dashboard():
     document.getElementById("invModal").classList.remove("hidden");
   }
 
-  function closeInvModal() {
-    document.getElementById("invModal").classList.add("hidden");
-  }
+  function closeInvModal() { document.getElementById("invModal").classList.add("hidden"); }
 
   async function saveFlatDetails() {
     if (!editingFlatRow) return;
     const payload = {
-      pwd: crmPwd,
-      row: editingFlatRow,
+      pwd: crmPwd, row: editingFlatRow,
       status: document.getElementById("iStatus").value,
       buyer_name: document.getElementById("iBuyerName").value.trim(),
       buyer_phone: document.getElementById("iBuyerPhone").value.trim(),
@@ -1527,29 +1755,13 @@ async def crm_dashboard():
       notes: document.getElementById("iNotes").value.trim()
     };
     const flat = allInventory.find(f => f.row_index === editingFlatRow);
-    if (flat) {
-      flat.status = payload.status;
-      flat.buyer_name = payload.buyer_name;
-      flat.buyer_phone = payload.buyer_phone;
-      flat.booking_date = payload.booking_date;
-      flat.price_token = payload.price_token;
-      flat.notes = payload.notes;
-    }
+    if (flat) Object.assign(flat, payload);
     closeInvModal();
     renderInventory();
-
-    await fetch("/api/inventory/update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
+    await fetch("/api/inventory/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   }
 
-  // ---------- CHAT FUNCTIONS ----------
-  function openLeadChat(phone, name) {
-    switchTab("chat");
-    selectChatThread(phone, name);
-  }
+  function openLeadChat(phone, name) { switchTab("chat"); selectChatThread(phone, name); }
 
   async function loadChats() {
     if (!crmPwd) return;
@@ -1558,52 +1770,33 @@ async def crm_dashboard():
     const data = await res.json();
     allChats = data.chats || [];
     const serverSeq = data.latest_seq || 0;
-
     if (lastKnownSeq !== null && serverSeq > lastKnownSeq && allChats.length > 0) {
       const newest = allChats[0];
       const lastMsgObj = (newest.messages || [])[newest.messages.length - 1];
-      if (lastMsgObj && lastMsgObj.sender === "customer") {
-        triggerIncomingAlert(newest, lastMsgObj.text);
-        loadLeads();
-      }
+      if (lastMsgObj && lastMsgObj.sender === "customer") { triggerIncomingAlert(newest, lastMsgObj.text); loadLeads(); }
     }
     lastKnownSeq = serverSeq;
-
     const totalUnread = allChats.reduce((acc, c) => acc + (c.unread || 0), 0);
     const badge = document.getElementById("unreadBadge");
-    if (totalUnread > 0) {
-      badge.innerText = totalUnread;
-      badge.classList.remove("hidden");
-    } else {
-      badge.classList.add("hidden");
-    }
-
+    if (totalUnread > 0) { badge.innerText = totalUnread; badge.classList.remove("hidden"); }
+    else badge.classList.add("hidden");
     renderChatContacts();
     if (activeChatPhone) renderActiveChatMessages();
   }
 
   function renderChatContacts() {
     const box = document.getElementById("chatContacts");
-    if (!allChats.length) {
-      box.innerHTML = `<p class="p-4 text-xs text-slate-400">No conversations yet.</p>`;
-      return;
-    }
+    if (!allChats.length) { box.innerHTML = `<p class="p-4 text-xs text-slate-400">No conversations yet.</p>`; return; }
     box.innerHTML = allChats.map(c => {
       const lastMsg = (c.messages && c.messages.length) ? c.messages[c.messages.length - 1].text : "";
       const activeCls = c.phone === activeChatPhone ? "bg-emerald-50" : "bg-white hover:bg-slate-50";
-      const unreadPill = (c.unread && c.unread > 0)
-        ? `<span class="bg-emerald-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">NEW (${c.unread})</span>`
-        : `<span class="text-[10px] text-slate-400">${c.last_time || ""}</span>`;
+      const unreadPill = (c.unread && c.unread > 0) ? `<span class="bg-emerald-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">NEW (${c.unread})</span>` : `<span class="text-[10px] text-slate-400">${c.last_time || ""}</span>`;
       return `
         <div onclick="selectChatThread('${c.phone}', '${(c.name || "").replace(/'/g, "")}')" class="p-3 cursor-pointer ${activeCls}">
-          <div class="flex justify-between items-center gap-1">
-            <p class="font-bold text-sm text-slate-900 truncate">${c.name || c.phone}</p>
-            ${unreadPill}
-          </div>
+          <div class="flex justify-between items-center gap-1"><p class="font-bold text-sm text-slate-900 truncate">${c.name || c.phone}</p>${unreadPill}</div>
           <p class="text-[11px] text-slate-500">+${c.phone}</p>
           <p class="text-xs text-slate-600 truncate mt-0.5">${lastMsg}</p>
-        </div>
-      `;
+        </div>`;
     }).join("");
   }
 
@@ -1612,45 +1805,25 @@ async def crm_dashboard():
     document.getElementById("activeChatName").innerText = name || phone;
     document.getElementById("activeChatPhone").innerText = "+" + phone;
     document.getElementById("botToggleBtn").classList.remove("hidden");
-
     const thread = allChats.find(c => c.phone === phone);
     if (thread) thread.unread = 0;
-
     renderChatContacts();
     renderActiveChatMessages();
-
-    await fetch("/api/chats/mark_read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone: phone })
-    });
+    await fetch("/api/chats/mark_read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone }) });
   }
 
   function renderActiveChatMessages() {
     const thread = allChats.find(c => c.phone === activeChatPhone);
     const msgBox = document.getElementById("chatMessages");
     const toggleBtn = document.getElementById("botToggleBtn");
-
-    if (!thread) {
-      msgBox.innerHTML = `<p class="text-center text-xs text-slate-500 mt-6">Start typing or attach a PDF/Photo below to send to +${activeChatPhone}.</p>`;
-      return;
-    }
-
+    if (!thread) { msgBox.innerHTML = `<p class="text-center text-xs text-slate-500 mt-6">Start typing below to chat with +${activeChatPhone}.</p>`; return; }
     toggleBtn.innerText = thread.bot_paused ? "⏸ Bot Paused (Resume)" : "🤖 Bot Active (Pause)";
-    toggleBtn.className = thread.bot_paused
-      ? "text-xs font-semibold px-3 py-1.5 rounded-lg bg-rose-500 text-white"
-      : "text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950";
-
+    toggleBtn.className = thread.bot_paused ? "text-xs font-semibold px-3 py-1.5 rounded-lg bg-rose-500 text-white" : "text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950";
     msgBox.innerHTML = (thread.messages || []).map(m => {
       const isCustomer = m.sender === "customer";
       const alignCls = isCustomer ? "justify-start" : "justify-end";
-      const bubbleCls = isCustomer
-        ? "bg-white text-slate-800 rounded-tl-none"
-        : m.sender === "agent"
-          ? "bg-[#d9fdd3] text-slate-900 rounded-tr-none border border-emerald-300"
-          : "bg-[#e7ffdb] text-slate-800 rounded-tr-none";
+      const bubbleCls = isCustomer ? "bg-white text-slate-800 rounded-tl-none" : m.sender === "agent" ? "bg-[#d9fdd3] text-slate-900 rounded-tr-none border border-emerald-300" : "bg-[#e7ffdb] text-slate-800 rounded-tr-none";
       const tag = isCustomer ? "Customer" : m.sender === "agent" ? "You (Sales)" : "AVISHA Bot";
-
       return `
         <div class="flex ${alignCls}">
           <div class="max-w-[80%] px-3 py-2 rounded-2xl shadow-sm text-xs ${bubbleCls}">
@@ -1658,8 +1831,7 @@ async def crm_dashboard():
             <p class="whitespace-pre-line leading-relaxed">${m.text}</p>
             <p class="text-[9px] text-slate-400 text-right mt-1">${m.time || ""}</p>
           </div>
-        </div>
-      `;
+        </div>`;
     }).join("");
     msgBox.scrollTop = msgBox.scrollHeight;
   }
@@ -1670,75 +1842,45 @@ async def crm_dashboard():
     const text = inp.value.trim();
     if (!text) return;
     inp.value = "";
-
-    const name = document.getElementById("activeChatName").innerText;
-    const res = await fetch("/api/chats/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: name, message: text })
-    });
+    const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: document.getElementById("activeChatName").innerText, message: text }) });
     if (res.status === 200) await loadChats();
   }
 
   async function sendChatMedia(input) {
-    if (!activeChatPhone) {
-      input.value = "";
-      return alert("Select a customer first");
-    }
+    if (!activeChatPhone) { input.value = ""; return alert("Select a customer first"); }
     const file = input.files[0];
     if (!file) return;
-
     const inp = document.getElementById("chatReplyInput");
     const caption = inp.value.trim();
     inp.value = "Uploading & sending file...";
     inp.disabled = true;
-
     const formData = new FormData();
     formData.append("pwd", crmPwd);
     formData.append("phone", activeChatPhone);
     formData.append("name", document.getElementById("activeChatName").innerText);
     formData.append("caption", caption);
     formData.append("file", file);
-
     try {
       const res = await fetch("/api/chats/send_media", { method: "POST", body: formData });
       if (res.status === 200) await loadChats();
-      else alert("File upload failed. Check file size (<15MB).");
-    } finally {
-      inp.value = "";
-      inp.disabled = false;
-      input.value = "";
-    }
+      else alert("File upload failed.");
+    } finally { inp.value = ""; inp.disabled = false; input.value = ""; }
   }
 
   async function toggleBotForActive() {
     if (!activeChatPhone) return;
     const thread = allChats.find(c => c.phone === activeChatPhone);
-    const nextPaused = thread ? !thread.bot_paused : true;
-    await fetch("/api/chats/toggle_bot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, paused: nextPaused })
-    });
+    await fetch("/api/chats/toggle_bot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, paused: thread ? !thread.bot_paused : true }) });
     await loadChats();
   }
 
-  // ---------- LEADS & CHARTS ----------
   function renderDonut(canvasId, labels, values, colors) {
     const ctx = document.getElementById(canvasId).getContext("2d");
     if (charts[canvasId]) charts[canvasId].destroy();
     charts[canvasId] = new Chart(ctx, {
       type: "doughnut",
-      data: {
-        labels: labels,
-        datasets: [{ data: values, backgroundColor: colors, borderWidth: 2, borderColor: "#ffffff" }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: "62%",
-        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } }
-      }
+      data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 2, borderColor: "#ffffff" }] },
+      options: { responsive: true, maintainAspectRatio: false, cutout: "62%", plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } } }
     });
   }
 
@@ -1748,21 +1890,9 @@ async def crm_dashboard():
     document.getElementById("statNew").innerText = allLeads.filter(l => l.status === "New Lead").length;
     document.getElementById("statVisits").innerText = allLeads.filter(l => (l.status || "").includes("Site Visit")).length;
     document.getElementById("statBooked").innerText = allLeads.filter(l => l.status === "Booked").length;
-
-    const hotCnt = allLeads.filter(l => l.temperature === "Hot").length;
-    const warmCnt = allLeads.filter(l => l.temperature === "Warm").length;
-    const coldCnt = allLeads.filter(l => l.temperature === "Cold").length;
-    renderDonut("tempChart", ["Hot", "Warm", "Cold"], [hotCnt, warmCnt, coldCnt], ["#f43f5e", "#f59e0b", "#38bdf8"]);
-
-    const b2 = allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length;
-    const b25 = allLeads.filter(l => (l.requirement || "").includes("2.5")).length;
-    const b3 = allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length;
-    renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [b2, b25, b3], ["#6366f1", "#10b981", "#f97316"]);
-
-    const bud1 = allLeads.filter(l => (l.budget || "").includes("70")).length;
-    const bud2 = allLeads.filter(l => (l.budget || "").includes("80L - 1")).length;
-    const bud3 = allLeads.filter(l => (l.budget || "").includes("1.20")).length;
-    renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr-1.20Cr"], [bud1, bud2, bud3], ["#14b8a6", "#8b5cf6", "#ec4899"]);
+    renderDonut("tempChart", ["Hot", "Warm", "Cold"], [allLeads.filter(l => l.temperature === "Hot").length, allLeads.filter(l => l.temperature === "Warm").length, allLeads.filter(l => l.temperature === "Cold").length], ["#f43f5e", "#f59e0b", "#38bdf8"]);
+    renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length], ["#6366f1", "#10b981", "#f97316"]);
+    renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr-1.20Cr"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L - 1")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
   }
 
   function getTempBadge(temp) {
@@ -1772,32 +1902,14 @@ async def crm_dashboard():
   }
 
   function getCardTheme(status, temp) {
-    let base = "bg-white border-slate-200";
-    let statusBadge = "bg-slate-100 text-slate-700";
-
-    if (status === "New Lead") {
-      base = "bg-sky-50/90 border-sky-300 border-l-4 border-l-sky-500";
-      statusBadge = "bg-sky-600 text-white";
-    } else if (status === "Contacted") {
-      base = "bg-purple-50/90 border-purple-300 border-l-4 border-l-purple-500";
-      statusBadge = "bg-purple-600 text-white";
-    } else if (status === "Site Visit Scheduled") {
-      base = "bg-amber-50/95 border-amber-300 border-l-4 border-l-amber-500";
-      statusBadge = "bg-amber-500 text-slate-950";
-    } else if (status === "Site Visit Done") {
-      base = "bg-indigo-50/90 border-indigo-300 border-l-4 border-l-indigo-500";
-      statusBadge = "bg-indigo-600 text-white";
-    } else if (status === "Booked") {
-      base = "bg-emerald-50/95 border-emerald-400 border-l-4 border-l-emerald-600";
-      statusBadge = "bg-emerald-600 text-white";
-    } else if (status === "Not Interested") {
-      base = "bg-slate-200/80 border-slate-300 border-l-4 border-l-slate-400 opacity-85";
-      statusBadge = "bg-slate-500 text-white";
-    }
-
-    if (temp === "Hot" && status !== "Booked" && status !== "Not Interested") {
-      base += " ring-2 ring-rose-500/80";
-    }
+    let base = "bg-white border-slate-200", statusBadge = "bg-slate-100 text-slate-700";
+    if (status === "New Lead") { base = "bg-sky-50/90 border-sky-300 border-l-4 border-l-sky-500"; statusBadge = "bg-sky-600 text-white"; }
+    else if (status === "Contacted") { base = "bg-purple-50/90 border-purple-300 border-l-4 border-l-purple-500"; statusBadge = "bg-purple-600 text-white"; }
+    else if (status === "Site Visit Scheduled") { base = "bg-amber-50/95 border-amber-300 border-l-4 border-l-amber-500"; statusBadge = "bg-amber-500 text-slate-950"; }
+    else if (status === "Site Visit Done") { base = "bg-indigo-50/90 border-indigo-300 border-l-4 border-l-indigo-500"; statusBadge = "bg-indigo-600 text-white"; }
+    else if (status === "Booked") { base = "bg-emerald-50/95 border-emerald-400 border-l-4 border-l-emerald-600"; statusBadge = "bg-emerald-600 text-white"; }
+    else if (status === "Not Interested") { base = "bg-slate-200/80 border-slate-300 border-l-4 border-l-slate-400 opacity-85"; statusBadge = "bg-slate-500 text-white"; }
+    if (temp === "Hot" && status !== "Booked" && status !== "Not Interested") base += " ring-2 ring-rose-500/80";
     return { base, statusBadge };
   }
 
@@ -1807,34 +1919,24 @@ async def crm_dashboard():
     const st = document.getElementById("statusFilter").value;
     const rq = document.getElementById("reqFilter").value;
     const bg = document.getElementById("budgetFilter").value;
-
     const filtered = allLeads.filter(l => {
-      const matchText = (l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q);
-      const matchTp = tp === "ALL" || l.temperature === tp;
-      const matchSt = st === "ALL" || l.status === st;
-      const matchRq = rq === "ALL" || (l.requirement || "").includes(rq);
-      const matchBg = bg === "ALL" || (l.budget || "").includes(bg);
-      return matchText && matchTp && matchSt && matchRq && matchBg;
+      return ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q))
+        && (tp === "ALL" || l.temperature === tp)
+        && (st === "ALL" || l.status === st)
+        && (rq === "ALL" || (l.requirement || "").includes(rq))
+        && (bg === "ALL" || (l.budget || "").includes(bg));
     });
-
     const container = document.getElementById("leadsList");
-    if (!filtered.length) {
-      container.innerHTML = `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
-      return;
-    }
-
+    if (!filtered.length) { container.innerHTML = `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`; return; }
     const statuses = ["New Lead", "Contacted", "Site Visit Scheduled", "Site Visit Done", "Booked", "Not Interested"];
     const temps = ["Hot", "Warm", "Cold"];
     const budgets = ["-", "70L - 80L", "80L - 1 Cr", "1 Cr - 1.20 Cr"];
-
     container.innerHTML = filtered.map(l => {
       const cleanPhone = (l.phone || "").replace(/\\D/g, "");
+      const safeName = (l.name || "Lead").replace(/'/g, "");
+      const safeVisit = (l.visit_date || "-").replace(/'/g, "");
       const waMsg = encodeURIComponent(`Hello ${l.name}, reaching out from AVISHA by WER1 Group.`);
-      const statusOpts = statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("");
-      const tempOpts = temps.map(t => `<option value="${t}" ${l.temperature === t ? "selected" : ""}>${t === "Hot" ? "🔥 Hot" : t === "Cold" ? "❄️ Cold" : "🌤️ Warm"}</option>`).join("");
-      const budgetOpts = budgets.map(b => `<option value="${b}" ${l.budget === b ? "selected" : ""}>${b === "-" ? "Budget: -" : b}</option>`).join("");
       const theme = getCardTheme(l.status, l.temperature);
-
       return `
         <div class="${theme.base} p-4 rounded-2xl shadow-sm border flex flex-col justify-between gap-3 transition-all">
           <div>
@@ -1852,34 +1954,26 @@ async def crm_dashboard():
                 <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-white text-emerald-700 border border-emerald-200">💰 ${l.budget}</span>
               </div>
             </div>
-
             <div class="mt-2 text-xs text-slate-700 space-y-1">
               <p><strong>Visit Date:</strong> ${l.visit_date || "-"}</p>
               <p><strong>Notes:</strong> ${l.notes || "-"}</p>
             </div>
           </div>
-
           <div class="pt-2.5 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap gap-1.5">
               <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a>
-              <button onclick="openLeadChat('${cleanPhone}', '${(l.name || "Lead").replace(/'/g, "")}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button>
+              <button onclick="openLeadChat('${cleanPhone}', '${safeName}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button>
+              <button onclick="sendReminder('${cleanPhone}', '${safeName}', '${safeVisit}')" class="bg-amber-500 text-slate-950 text-xs font-bold px-2.5 py-1.5 rounded-lg" title="Send Site Visit Reminder">🔔 Remind</button>
               <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-white border border-slate-300 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">WA</a>
-              <button onclick="deleteLead(${l.row}, '${cleanPhone}', '${(l.name || "Lead").replace(/'/g, "")}')" class="bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors" title="Delete from CRM & Google Sheet">🗑️ Delete</button>
+              <button onclick="deleteLead(${l.row}, '${cleanPhone}', '${safeName}')" class="bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 text-xs font-semibold px-2.5 py-1.5 rounded-lg">🗑️</button>
             </div>
             <div class="flex flex-wrap gap-1.5">
-              <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-bold ${getTempBadge(l.temperature)}">
-                ${tempOpts}
-              </select>
-              <select onchange="updateLeadField(${l.row}, 'budget', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-white">
-                ${budgetOpts}
-              </select>
-              <select onchange="updateLeadField(${l.row}, 'status', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold bg-white">
-                ${statusOpts}
-              </select>
+              <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-bold ${getTempBadge(l.temperature)}">${temps.map(t => `<option value="${t}" ${l.temperature === t ? "selected" : ""}>${t === "Hot" ? "🔥 Hot" : t === "Cold" ? "❄️ Cold" : "🌤️ Warm"}</option>`).join("")}</select>
+              <select onchange="updateLeadField(${l.row}, 'budget', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-white">${budgets.map(b => `<option value="${b}" ${l.budget === b ? "selected" : ""}>${b === "-" ? "Budget: -" : b}</option>`).join("")}</select>
+              <select onchange="updateLeadField(${l.row}, 'status', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold bg-white">${statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("")}</select>
             </div>
           </div>
-        </div>
-      `;
+        </div>`;
     }).join("");
   }
 
@@ -1887,35 +1981,17 @@ async def crm_dashboard():
     const item = allLeads.find(x => x.row === row);
     if (!item) return;
     item[field] = value;
-
-    await fetch("/api/leads/update", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        pwd: crmPwd,
-        row: row,
-        status: item.status,
-        temperature: item.temperature,
-        budget: item.budget
-      })
-    });
+    await fetch("/api/leads/update", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ pwd: crmPwd, row, status: item.status, temperature: item.temperature, budget: item.budget }) });
     updateStatsAndCharts();
     renderLeads();
   }
 
   async function deleteLead(row, phone, name) {
-    if (!confirm(`Are you sure you want to permanently delete "${name}" (+${phone}) from Avisha CRM and Google Sheet?`)) {
-      return;
-    }
+    if (!confirm(`Delete "${name}" (+${phone}) permanently?`)) return;
     allLeads = allLeads.filter(x => x.row !== row);
     updateStatsAndCharts();
     renderLeads();
-
-    await fetch("/api/leads/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, row: row, phone: phone })
-    });
+    await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) });
     await loadLeads();
   }
 
@@ -1935,11 +2011,7 @@ async def crm_dashboard():
       notes: document.getElementById("mNotes").value.trim()
     };
     if (!payload.phone) return alert("Please enter phone number");
-    await fetch("/api/leads/add", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload)
-    });
+    await fetch("/api/leads/add", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload) });
     closeAddModal();
     loadLeads();
   }
