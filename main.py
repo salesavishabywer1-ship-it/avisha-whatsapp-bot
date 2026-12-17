@@ -13,10 +13,10 @@ WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "avisha_verify_2026")
 GOOGLE_SHEET_WEBHOOK_URL = os.getenv("GOOGLE_SHEET_WEBHOOK_URL", "")
-# Latest Avisha_Brochure.pdf (Classy Edition, 17 Dec 2026)
+# Latest Avisha_Brochure.pdf (GitHub Raw URL)
 BROCHURE_PDF_URL = os.getenv(
     "BROCHURE_PDF_URL",
-    "https://drive.google.com/uc?export=download&id=1IcrdJYL4B_aQrdt15weEV6syM5zGDstz",
+    "https://raw.githubusercontent.com/salesavishabywer1-ship-it/avisha-whatsapp-bot/main/Avisha_Brochure.pdf",
 )
 CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
 ADMIN_ALERT_PHONE = os.getenv("ADMIN_ALERT_PHONE", "")
@@ -163,32 +163,58 @@ async def send_whatsapp_buttons(to_phone: str, body_text: str, buttons: list):
 async def send_brochure(to_phone: str, lang: str = "en"):
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
-    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-        "Content-Type": "application/json",
-    }
     t = MESSAGES.get(lang, MESSAGES["en"])
+    msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+    media_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
+    auth_headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
 
-    if BROCHURE_PDF_URL and BROCHURE_PDF_URL.startswith("http"):
-        log_chat_message(to_phone, "", "bot", "📄 [Sent AVISHA_Project_Brochure.pdf]")
-        payload = {
-            "messaging_product": "whatsapp",
-            "to": to_phone,
-            "type": "document",
-            "document": {
-                "link": BROCHURE_PDF_URL,
-                "caption": "AVISHA by WER1 Group - Official E-Brochure & Floor Plans",
-                "filename": "AVISHA_Project_Brochure.pdf",
-            },
-        }
+    pdf_bytes = None
+    # 1. Local GitHub/Render folder madhun PDF vacha
+    for local_name in ["Avisha_Brochure.pdf", "AVISHA_Project_Brochure.pdf"]:
+        if os.path.exists(local_name):
+            with open(local_name, "rb") as f:
+                pdf_bytes = f.read()
+            break
+
+    # 2. Local nasel tar URL varun download kara
+    if not pdf_bytes and BROCHURE_PDF_URL and BROCHURE_PDF_URL.startswith("http"):
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            r = await client.get(BROCHURE_PDF_URL)
+            if r.status_code == 200 and r.content:
+                pdf_bytes = r.content
+
+    if pdf_bytes:
+        log_chat_message(to_phone, "", "bot", "📄 [Sent Avisha_Brochure.pdf]")
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                await send_whatsapp_text(
-                    to_phone,
-                    t["brochure_fallback"].format(url=BROCHURE_PDF_URL),
+            # Explicit 'application/pdf' mule WhatsApp var BIN yenar nahi
+            up_resp = await client.post(
+                media_url,
+                headers=auth_headers,
+                data={"messaging_product": "whatsapp"},
+                files={"file": ("Avisha_Brochure.pdf", pdf_bytes, "application/pdf")},
+            )
+            if up_resp.status_code < 400:
+                media_id = up_resp.json().get("id")
+                payload = {
+                    "messaging_product": "whatsapp",
+                    "to": to_phone,
+                    "type": "document",
+                    "document": {
+                        "id": media_id,
+                        "caption": "AVISHA by WER1 Group - Official E-Brochure & Floor Plans",
+                        "filename": "Avisha_Brochure.pdf",
+                    },
+                }
+                await client.post(
+                    msg_url,
+                    headers={**auth_headers, "Content-Type": "application/json"},
+                    json=payload,
                 )
+                return
+
+    # Fallback
+    if BROCHURE_PDF_URL:
+        await send_whatsapp_text(to_phone, t["brochure_fallback"].format(url=BROCHURE_PDF_URL))
     else:
         await send_whatsapp_text(to_phone, t["brochure_pending"])
 
