@@ -147,7 +147,7 @@ async def hydrate_chats_from_sheet():
         print("Hydrate chats error:", e)
 
 
-# Multi-language Content Dictionary (Google Calendar removed — Location only)
+# Multi-language Content Dictionary
 MESSAGES = {
     "en": {
         "ask_bhk": "Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nWhich flat configuration are you looking for? Please select an option below:",
@@ -308,7 +308,7 @@ async def send_time_picker(to_phone: str, selected_date: str, lang: str = "en"):
 
 async def send_brochure(to_phone: str, lang: str = "en"):
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
-        return
+        return False
     t = MESSAGES.get(lang, MESSAGES["en"])
     msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
     media_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
@@ -353,12 +353,14 @@ async def send_brochure(to_phone: str, lang: str = "en"):
                     headers={**auth_headers, "Content-Type": "application/json"},
                     json=payload,
                 )
-                return
+                return True
 
     if BROCHURE_PDF_URL:
         await send_whatsapp_text(to_phone, t["brochure_fallback"].format(url=BROCHURE_PDF_URL))
+        return True
     else:
         await send_whatsapp_text(to_phone, t["brochure_pending"])
+        return False
 
 
 async def sync_lead_to_sheet(payload: dict):
@@ -394,6 +396,34 @@ async def fetch_inventory_from_sheet():
             return resp.json().get("inventory", [])
         except Exception:
             return []
+
+
+def check_60day_duplicate(cust_phone: str, existing_leads: list):
+    """Checks if last 10 digits of phone already exist in sheet (60-day CP lock check)."""
+    target = re.sub(r"\D", "", cust_phone or "")[-10:]
+    if len(target) < 10:
+        return None
+    now_dt = datetime.now(IST).replace(tzinfo=None)
+    for l in existing_leads:
+        l_ph = re.sub(r"\D", "", str(l.get("phone", "")))[-10:]
+        if l_ph == target:
+            prev_source = l.get("campaign") or l.get("source") or "Existing Lead"
+            prev_date_str = str(l.get("date", "") or "-")
+            days_ago = None
+            for fmt in ("%d-%b-%Y, %I:%M %p", "%d-%b-%Y", "%d %b %Y", "%Y-%m-%d"):
+                try:
+                    dt = datetime.strptime(prev_date_str[:20].strip(), fmt)
+                    days_ago = (now_dt - dt).days
+                    break
+                except Exception:
+                    continue
+            if days_ago is None or days_ago <= 60:
+                return {
+                    "prev_source": prev_source,
+                    "prev_date": prev_date_str,
+                    "days_ago": days_ago,
+                }
+    return None
 
 
 # ---------------------------------------------------------
@@ -956,6 +986,23 @@ async def api_send_chat(request: Request):
     return {"status": "sent" if ok else "logged", "thread": chat_threads.get(phone)}
 
 
+@app.post("/api/chats/send_brochure")
+async def api_send_chat_brochure(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = re.sub(r"\D", "", body.get("phone", ""))
+    if len(phone) == 10:
+        phone = "91" + phone
+    if not phone:
+        return JSONResponse(content={"error": "Missing phone"}, status_code=400)
+    if phone in chat_threads:
+        chat_threads[phone]["bot_paused"] = True
+        chat_threads[phone]["unread"] = 0
+    ok = await send_brochure(phone, "en")
+    return {"status": "sent" if ok else "failed"}
+
+
 @app.post("/api/chats/send_media")
 async def api_send_chat_media(
     pwd: str = Form(""),
@@ -1079,7 +1126,7 @@ async def crm_dashboard():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha CRM | Sales, Inventory & WhatsApp</title>
+  <title>Avisha CRM | Sales, Inventory, Cost Sheet & WhatsApp</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/jpeg" href="/icon.jpeg" />
   <link rel="apple-touch-icon" href="/icon.jpeg" />
@@ -1089,6 +1136,14 @@ async def crm_dashboard():
   <meta name="apple-mobile-web-app-title" content="Avisha CRM" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    @media print {
+      body * { visibility: hidden; }
+      #costSheetPrintArea, #costSheetPrintArea * { visibility: visible; }
+      #costSheetPrintArea { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none !important; border: none !important; }
+      .no-print { display: none !important; }
+    }
+  </style>
 </head>
 <body class="bg-slate-100 text-slate-800 font-sans">
 
@@ -1135,6 +1190,7 @@ async def crm_dashboard():
       <div class="flex flex-wrap gap-1.5">
         <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs px-3 py-2 rounded-xl">📊 Leads</button>
         <button id="tabInvBtn" onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-amber-500">🏢 Inventory</button>
+        <button id="tabCostBtn" onclick="switchTab('costsheet')" class="bg-yellow-400 text-slate-950 font-bold text-xs px-3 py-2 rounded-xl hover:bg-yellow-300">💰 Cost Sheet</button>
         <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-emerald-500">
           💬 Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
         </button>
@@ -1257,7 +1313,6 @@ async def crm_dashboard():
         </div>
       </div>
 
-      <!-- Inventory Summary Charts -->
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
         <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Overall Inventory Status (48 Flats)</h3>
@@ -1288,7 +1343,132 @@ async def crm_dashboard():
       <div id="inventoryList" class="space-y-4"></div>
     </div>
 
-    <!-- VIEW 3: LIVE WHATSAPP CHAT INBOX -->
+    <!-- VIEW 3: INSTANT COST SHEET CALCULATOR -->
+    <div id="costsheetView" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3.5 text-sm">
+        <h2 class="text-base font-extrabold text-slate-900 border-b pb-2">💰 Instant Cost Sheet Calculator</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Select Flat (from Inventory)</label>
+            <select id="csFlatSelect" onchange="onCsFlatChange()" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-semibold">
+              <option value="">-- Choose Flat --</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Customer Name</label>
+            <input id="csCustName" oninput="calcCostSheet()" type="text" placeholder="e.g. Mr. Rahul Patil" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Customer WhatsApp</label>
+            <input id="csCustPhone" type="tel" placeholder="10-digit mobile" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Config</label>
+            <input id="csConfig" oninput="calcCostSheet()" type="text" value="2 BHK" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Carpet Area (sq.ft)</label>
+            <input id="csCarpet" oninput="calcCostSheet()" type="number" value="640" class="w-full border border-slate-300 rounded-xl px-3 py-2 font-bold" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Floor No.</label>
+            <input id="csFloor" oninput="calcCostSheet()" type="number" value="1" min="1" max="12" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Base Rate (₹/sq.ft)</label>
+            <input id="csRate" oninput="calcCostSheet()" type="number" value="9500" class="w-full border border-slate-300 rounded-xl px-3 py-2 font-bold" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Floor Rise (₹/flr/sqft)</label>
+            <input id="csFloorRise" oninput="calcCostSheet()" type="number" value="50" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Infra & Parking (₹)</label>
+            <input id="csInfra" oninput="calcCostSheet()" type="number" value="350000" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">GST (%)</label>
+            <input id="csGstPct" oninput="calcCostSheet()" type="number" value="5" step="0.5" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Stamp Duty (%)</label>
+            <input id="csStampPct" oninput="calcCostSheet()" type="number" value="7" step="0.5" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Registration (₹)</label>
+            <input id="csReg" oninput="calcCostSheet()" type="number" value="30000" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Maintenance (₹/sq.ft/mo)</label>
+            <input id="csMaintRate" oninput="calcCostSheet()" type="number" value="3" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Maint. Months (+18% GST)</label>
+            <input id="csMaintMonths" oninput="calcCostSheet()" type="number" value="24" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Printable / Shareable Cost Sheet Card -->
+      <div id="costSheetPrintArea" class="bg-white p-5 rounded-2xl shadow-sm border-2 border-slate-900 flex flex-col justify-between">
+        <div>
+          <div class="flex items-center justify-between border-b-2 border-amber-400 pb-3 mb-3">
+            <div class="flex items-center gap-2.5">
+              <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-lg object-contain border" />
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900 tracking-wide">AVISHA RESIDENCES</h3>
+                <p class="text-[11px] font-semibold text-amber-600">Shreenath Bhavana Developers • WER1 Group</p>
+              </div>
+            </div>
+            <div class="text-right">
+              <span class="bg-slate-900 text-amber-400 text-[10px] font-bold px-2.5 py-1 rounded-full uppercase">Official Cost Sheet</span>
+              <p class="text-[10px] text-slate-500 mt-1">MahaRERA: PR1260002602876</p>
+            </div>
+          </div>
+
+          <div class="bg-slate-50 rounded-xl p-3 mb-3 text-xs grid grid-cols-2 gap-1.5 border border-slate-200">
+            <p><strong>Client:</strong> <span id="outClient">Valued Customer</span></p>
+            <p><strong>Flat No:</strong> <span id="outFlat">-</span></p>
+            <p><strong>Configuration:</strong> <span id="outConfig">2 BHK</span></p>
+            <p><strong>Carpet Area:</strong> <span id="outCarpet">640</span> sq.ft</p>
+          </div>
+
+          <table class="w-full text-xs border-collapse">
+            <tbody class="divide-y divide-slate-200">
+              <tr><td class="py-2 text-slate-600">Basic Flat Cost (Carpet × Rate)</td><td id="outBasic" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr><td class="py-2 text-slate-600">Floor Rise Charges</td><td id="outFloorRise" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr><td class="py-2 text-slate-600">Infra, Amenities &amp; Parking</td><td id="outInfra" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr class="bg-slate-100 font-bold"><td class="py-2 px-2 text-slate-900">Agreement Value (A)</td><td id="outAgreement" class="py-2 px-2 text-right text-slate-900">₹0</td></tr>
+              <tr><td class="py-2 text-slate-600">GST (<span id="outGstLabel">5</span>%)</td><td id="outGst" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr><td class="py-2 text-slate-600">Stamp Duty (<span id="outStampLabel">7</span>%)</td><td id="outStamp" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr><td class="py-2 text-slate-600">Registration Charges</td><td id="outReg" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr><td class="py-2 text-slate-600">Maintenance (24 Months + 18% GST)</td><td id="outMaint" class="py-2 text-right font-semibold">₹0</td></tr>
+              <tr class="bg-slate-900 text-white text-sm font-extrabold">
+                <td class="py-3 px-2.5 rounded-l-xl">ALL-INCLUSIVE TOTAL</td>
+                <td id="outGrandTotal" class="py-3 px-2.5 text-right text-amber-400 rounded-r-xl">₹0</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="text-[10px] text-slate-400 mt-3">* Indicative cost sheet valid for 7 days. Government taxes/duties subject to actuals. Site: Bhoir Colony, Chinchwad, Pune.</p>
+        </div>
+
+        <div class="no-print flex flex-wrap gap-2 mt-4 pt-3 border-t border-slate-200">
+          <button onclick="sendCostSheetWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 px-3 rounded-xl">💬 Send via WhatsApp Bot</button>
+          <button onclick="copyCostSheetText()" class="bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold text-xs py-2.5 px-3 rounded-xl">📋 Copy Text</button>
+          <button onclick="window.print()" class="bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold text-xs py-2.5 px-3 rounded-xl">🖨️ Print / PDF</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- VIEW 4: LIVE WHATSAPP CHAT INBOX WITH QUICK REPLIES -->
     <div id="chatView" class="hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
       <div class="border-r border-slate-200 flex flex-col bg-slate-50">
         <div class="p-3 bg-emerald-800 text-white font-semibold text-sm flex justify-between items-center">
@@ -1309,8 +1489,17 @@ async def crm_dashboard():
           </button>
         </div>
 
-        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[55vh]">
+        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[50vh]">
           <p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा किंवा लीड कार्डवरील 'Chat' बटण दाबा.</p>
+        </div>
+
+        <!-- 1-Click Quick Replies Bar -->
+        <div class="px-2.5 py-2 bg-slate-200/80 border-t border-slate-300 flex gap-1.5 overflow-x-auto">
+          <button onclick="sendQuickBrochure()" class="shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-full">📄 Send Brochure PDF</button>
+          <button onclick="sendQuickText('location')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📍 Site Location</button>
+          <button onclick="sendQuickText('plans')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📐 Floor Plans</button>
+          <button onclick="sendQuickText('visit')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📅 Ask Site Visit</button>
+          <button onclick="sendQuickText('price')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">💰 Price &amp; Offers</button>
         </div>
 
         <div class="p-2.5 bg-slate-100 border-t border-slate-300 flex items-center gap-2">
@@ -1376,8 +1565,13 @@ async def crm_dashboard():
   <!-- Edit Flat Inventory Modal -->
   <div id="invModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
     <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl">
-      <h2 id="invModalTitle" class="text-lg font-bold mb-1">Flat Details</h2>
-      <p id="invModalSub" class="text-xs text-slate-500 mb-3">Config & Carpet Area</p>
+      <div class="flex justify-between items-start">
+        <div>
+          <h2 id="invModalTitle" class="text-lg font-bold mb-1">Flat Details</h2>
+          <p id="invModalSub" class="text-xs text-slate-500 mb-3">Config & Carpet Area</p>
+        </div>
+        <button onclick="openCostSheetForEditingFlat()" class="bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl">💰 Cost Sheet</button>
+      </div>
       <div class="space-y-2.5 text-sm">
         <label class="block text-xs font-bold text-slate-600">Status</label>
         <select id="iStatus" class="w-full border rounded-xl px-3 py-2 font-semibold">
@@ -1414,6 +1608,10 @@ async def crm_dashboard():
   let charts = {};
 
   if (crmPwd) verifyAndStart(crmPwd);
+
+  function fmtINR(n) {
+    return "₹" + Math.round(Number(n) || 0).toLocaleString("en-IN");
+  }
 
   function downloadCSV(filename, headers, rows) {
     const csvLines = [headers.join(",")];
@@ -1560,6 +1758,7 @@ async def crm_dashboard():
       updateStatsAndCharts();
       renderLeads();
       loadChats();
+      calcCostSheet();
       setInterval(loadChats, 5000);
     } else {
       document.getElementById("loginErr").classList.remove("hidden");
@@ -1585,10 +1784,16 @@ async def crm_dashboard():
   function switchTab(tab) {
     document.getElementById("leadsView").classList.add("hidden");
     document.getElementById("inventoryView").classList.add("hidden");
+    document.getElementById("costsheetView").classList.add("hidden");
     document.getElementById("chatView").classList.add("hidden");
     if (tab === "inventory") {
       document.getElementById("inventoryView").classList.remove("hidden");
       loadInventory();
+    } else if (tab === "costsheet") {
+      document.getElementById("costsheetView").classList.remove("hidden");
+      if (!allInventory.length) loadInventory();
+      else populateCostSheetDropdown();
+      calcCostSheet();
     } else if (tab === "chat") {
       document.getElementById("chatView").classList.remove("hidden");
       loadChats();
@@ -1604,6 +1809,104 @@ async def crm_dashboard():
       const data = await res.json();
       allInventory = data.inventory || [];
       renderInventory();
+      populateCostSheetDropdown();
+    }
+  }
+
+  function populateCostSheetDropdown() {
+    const sel = document.getElementById("csFlatSelect");
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">-- Choose Flat --</option>` + allInventory.map(f =>
+      `<option value="${f.flat_no}">Flat ${f.flat_no} (${f.floor} • ${f.config} • ${f.carpet} sq.ft • ${f.status})</option>`
+    ).join("");
+    if (cur) sel.value = cur;
+  }
+
+  function onCsFlatChange() {
+    const fno = document.getElementById("csFlatSelect").value;
+    const flat = allInventory.find(f => String(f.flat_no) === String(fno));
+    if (!flat) return;
+    document.getElementById("csConfig").value = flat.config || "2 BHK";
+    document.getElementById("csCarpet").value = parseInt(flat.carpet) || 640;
+    document.getElementById("csFloor").value = parseInt(flat.floor) || 1;
+    if (flat.buyer_name) document.getElementById("csCustName").value = flat.buyer_name;
+    if (flat.buyer_phone) document.getElementById("csCustPhone").value = flat.buyer_phone;
+    calcCostSheet();
+  }
+
+  function openCostSheetForEditingFlat() {
+    const flat = allInventory.find(f => f.row_index === editingFlatRow);
+    closeInvModal();
+    switchTab("costsheet");
+    if (flat) {
+      document.getElementById("csFlatSelect").value = flat.flat_no;
+      onCsFlatChange();
+    }
+  }
+
+  function calcCostSheet() {
+    const client = document.getElementById("csCustName").value.trim() || "Valued Customer";
+    const flatNo = document.getElementById("csFlatSelect").value || "-";
+    const config = document.getElementById("csConfig").value.trim() || "2 BHK";
+    const carpet = Number(document.getElementById("csCarpet").value) || 0;
+    const floor = Math.max(1, Number(document.getElementById("csFloor").value) || 1);
+    const rate = Number(document.getElementById("csRate").value) || 0;
+    const floorRiseRate = Number(document.getElementById("csFloorRise").value) || 0;
+    const infra = Number(document.getElementById("csInfra").value) || 0;
+    const gstPct = Number(document.getElementById("csGstPct").value) || 0;
+    const stampPct = Number(document.getElementById("csStampPct").value) || 0;
+    const reg = Number(document.getElementById("csReg").value) || 0;
+    const maintRate = Number(document.getElementById("csMaintRate").value) || 0;
+    const maintMonths = Number(document.getElementById("csMaintMonths").value) || 0;
+
+    const basic = carpet * rate;
+    const floorRise = (floor > 1) ? (floor - 1) * floorRiseRate * carpet : 0;
+    const agreement = basic + floorRise + infra;
+    const gst = agreement * (gstPct / 100);
+    const stamp = agreement * (stampPct / 100);
+    const maintBase = carpet * maintRate * maintMonths;
+    const maintTotal = maintBase * 1.18;
+    const grandTotal = agreement + gst + stamp + reg + maintTotal;
+
+    document.getElementById("outClient").innerText = client;
+    document.getElementById("outFlat").innerText = flatNo;
+    document.getElementById("outConfig").innerText = config;
+    document.getElementById("outCarpet").innerText = carpet;
+    document.getElementById("outBasic").innerText = fmtINR(basic);
+    document.getElementById("outFloorRise").innerText = fmtINR(floorRise);
+    document.getElementById("outInfra").innerText = fmtINR(infra);
+    document.getElementById("outAgreement").innerText = fmtINR(agreement);
+    document.getElementById("outGstLabel").innerText = gstPct;
+    document.getElementById("outGst").innerText = fmtINR(gst);
+    document.getElementById("outStampLabel").innerText = stampPct;
+    document.getElementById("outStamp").innerText = fmtINR(stamp);
+    document.getElementById("outReg").innerText = fmtINR(reg);
+    document.getElementById("outMaint").innerText = fmtINR(maintTotal);
+    document.getElementById("outGrandTotal").innerText = fmtINR(grandTotal);
+
+    return `🏠 *AVISHA RESIDENCES — COST SHEET*\n_(Shreenath Bhavana Developers • WER1 Group)_\n\n👤 *Client:* ${client}\n🏢 *Flat No:* ${flatNo} (${config} • ${carpet} sq.ft Carpet)\n\n• Basic Cost: ${fmtINR(basic)}\n• Floor Rise: ${fmtINR(floorRise)}\n• Infra & Parking: ${fmtINR(infra)}\n• *Agreement Value:* ${fmtINR(agreement)}\n• GST (${gstPct}%): ${fmtINR(gst)}\n• Stamp Duty (${stampPct}%): ${fmtINR(stamp)}\n• Registration: ${fmtINR(reg)}\n• Maintenance (${maintMonths}m + 18% GST): ${fmtINR(maintTotal)}\n\n💰 *ALL-INCLUSIVE TOTAL: ${fmtINR(grandTotal)}*\n\n📍 Bhoir Colony, Chinchwad, Pune\n📜 MahaRERA: PR1260002602876`;
+  }
+
+  function copyCostSheetText() {
+    const txt = calcCostSheet();
+    navigator.clipboard.writeText(txt).then(() => alert("✅ Cost Sheet copied to clipboard!"));
+  }
+
+  async function sendCostSheetWhatsApp() {
+    const phone = document.getElementById("csCustPhone").value.replace(/\\D/g, "");
+    if (phone.length < 10) return alert("Please enter a valid 10-digit Customer WhatsApp number.");
+    const txt = calcCostSheet();
+    if (!confirm(`Send this Cost Sheet to +${phone} on WhatsApp?`)) return;
+    const res = await fetch("/api/chats/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("csCustName").value.trim() || "Client", message: txt })
+    });
+    if (res.status === 200) {
+      alert("✅ Cost Sheet sent on WhatsApp!");
+      loadChats();
+    } else {
+      alert("Failed to send Cost Sheet.");
     }
   }
 
@@ -1623,14 +1926,9 @@ async def crm_dashboard():
     const hold = allInventory.filter(f => f.status === "Hold").length;
     const booked = allInventory.filter(f => f.status === "Booked").length;
 
-    renderDonut(
-      "invStatusChart",
-      ["Available", "Hold", "Booked"],
-      [avail, hold, booked],
-      ["#10b981", "#f59e0b", "#f43f5e"]
-    );
+    renderDonut("invStatusChart", ["Available", "Hold", "Booked"], [avail, hold, booked], ["#10b981", "#f59e0b", "#f43f5e"]);
 
-   const configGroups = [
+    const configGroups = [
       { label: "2 BHK (619)", match: f => String(f.carpet || "").includes("619") },
       { label: "2 BHK (640)", match: f => String(f.carpet || "").includes("640") },
       { label: "2.5 BHK (805)", match: f => String(f.carpet || "").includes("805") },
@@ -1839,6 +2137,36 @@ async def crm_dashboard():
     msgBox.scrollTop = msgBox.scrollHeight;
   }
 
+  async function sendQuickBrochure() {
+    if (!activeChatPhone) return alert("Select a customer first");
+    if (!confirm("Send Avisha_Brochure.pdf to +" + activeChatPhone + "?")) return;
+    const res = await fetch("/api/chats/send_brochure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone })
+    });
+    if (res.status === 200) await loadChats();
+    else alert("Failed to send brochure.");
+  }
+
+  async function sendQuickText(type) {
+    if (!activeChatPhone) return alert("Select a customer first");
+    const templates = {
+      location: "📍 *AVISHA Site Location:*\\nBhoir Colony, Chinchwad, Pune - 411033\\nGoogle Maps: https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
+      plans: "📐 *AVISHA Residences Configurations (0 Shared Walls):*\\n• 2 BHK: 619 sq.ft & 640 sq.ft Carpet\\n• 2.5 BHK: 805 sq.ft Carpet\\n• 3 BHK: 983 sq.ft Carpet\\nLet us know which layout you'd like to explore!",
+      visit: "📅 We would love to host you at *AVISHA by WER1 Group*!\\nWhen would be a convenient day & time for your Site Visit?",
+      price: "💰 We have exclusive pricing & flexible payment plans available for our 2, 2.5 & 3 BHK residences. Please share your preferred configuration & floor band so we can send your personalized Cost Sheet!"
+    };
+    const msg = templates[type];
+    if (!msg) return;
+    const res = await fetch("/api/chats/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: document.getElementById("activeChatName").innerText, message: msg })
+    });
+    if (res.status === 200) await loadChats();
+  }
+
   async function sendChatReply() {
     if (!activeChatPhone) return alert("Select a customer first");
     const inp = document.getElementById("chatReplyInput");
@@ -1954,6 +2282,7 @@ async def crm_dashboard():
       const safeVisit = (l.visit_date || "-").replace(/'/g, "");
       const waMsg = encodeURIComponent(`Hello ${l.name}, reaching out from AVISHA by WER1 Group.`);
       const theme = getCardTheme(l.status, l.temperature);
+      const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
       return `
         <div class="${theme.base} p-4 rounded-2xl shadow-sm border flex flex-col justify-between gap-3 transition-all">
           <div>
@@ -1962,6 +2291,7 @@ async def crm_dashboard():
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-white/90 text-slate-700 border border-slate-200">#${l.row || ""} • ${l.source}</span>
                   <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${theme.statusBadge}">${l.status}</span>
+                  ${isDup ? `<span class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Duplicate</span>` : ""}
                 </div>
                 <h3 class="text-base font-bold text-slate-900 mt-1.5">${l.name || "Lead"}</h3>
                 <p class="text-xs text-slate-600">+${cleanPhone} • ${l.date || ""}</p>
@@ -2039,7 +2369,7 @@ async def crm_dashboard():
 
 
 # ---------------------------------------------------------
-# 6. CUSTOMER INQUIRY FORM & PRINTABLE QR (WITH SMART CP)
+# 6. CUSTOMER INQUIRY FORM & PRINTABLE QR (WITH SMART 60-DAY CP DUPLICATE CHECK)
 # ---------------------------------------------------------
 @app.post("/api/cp-lead")
 @app.post("/api/inquiry")
@@ -2083,7 +2413,13 @@ async def api_submit_inquiry_lead(request: Request):
     else:
         source_label = source_raw
 
+    # Smart 60-Day Duplicate Check
+    existing_leads = await fetch_leads_from_sheet()
+    dup_info = check_60day_duplicate(cust_phone, existing_leads)
+
     notes_parts = []
+    if dup_info:
+        notes_parts.append(f"⚠️ DUPLICATE LEAD (Existing: {dup_info['prev_source']} on {dup_info['prev_date']})")
     if area:
         notes_parts.append(f"Area: {area}")
     if profession:
@@ -2122,7 +2458,13 @@ async def api_submit_inquiry_lead(request: Request):
     if len(admin_ph) == 10:
         admin_ph = "91" + admin_ph
     if admin_ph:
+        dup_banner = (
+            f"🚨 *60-DAY DUPLICATE ALERT!* Already registered via *{dup_info['prev_source']}* ({dup_info['prev_date']})\n\n"
+            if dup_info
+            else ""
+        )
         alert_msg = (
+            f"{dup_banner}"
             f"📋 *New Customer Inquiry Form!*\n"
             f"👤 *Name:* {cust_name} (+{cust_phone})\n"
             f"🏠 *Config:* {req} | *Budget:* {budget}\n"
@@ -2133,7 +2475,7 @@ async def api_submit_inquiry_lead(request: Request):
         )
         await send_whatsapp_text(admin_ph, alert_msg, sender_role="bot", log_to_crm=False)
 
-    return {"status": "ok"}
+    return {"status": "ok", "duplicate": bool(dup_info)}
 
 
 @app.get("/cp-form", response_class=HTMLResponse)
@@ -2150,7 +2492,6 @@ async def customer_inquiry_form():
 </head>
 <body class="bg-slate-100 min-h-screen flex items-center justify-center p-3 sm:p-5 font-sans">
   <div class="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden border border-slate-200">
-    <!-- Header -->
     <div class="bg-gradient-to-r from-slate-900 to-slate-800 text-white p-5 flex items-center justify-between gap-3">
       <div class="flex items-center gap-3">
         <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-11 h-11 rounded-xl bg-white p-0.5 object-contain" />
@@ -2277,14 +2618,12 @@ async def customer_inquiry_form():
         </select>
       </div>
 
-      <!-- Conditional Referral Box -->
       <div id="refBox" class="hidden bg-sky-50 border border-sky-200 p-3 rounded-2xl">
         <label class="block text-xs font-bold text-sky-900 mb-1">Referral Name</label>
         <input id="refName" type="text" placeholder="Friend / Family Member Name"
           class="w-full border border-sky-300 bg-white rounded-xl px-3 py-2 outline-none" />
       </div>
 
-      <!-- Conditional Channel Partner Box (Only shown if CP selected) -->
       <div id="cpBox" class="hidden bg-amber-50 border border-amber-300 p-3.5 rounded-2xl space-y-2.5">
         <p class="text-[11px] font-bold uppercase text-amber-800">Channel Partner Details (All Required)</p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2534,7 +2873,6 @@ async def cp_empanelment_page():
 </head>
 <body class="bg-slate-100 min-h-screen flex items-center justify-center p-3 sm:p-5 font-sans">
   <div class="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden border border-slate-200">
-    <!-- Header -->
     <div class="bg-gradient-to-r from-slate-900 to-slate-800 text-white p-5 flex items-center gap-3">
       <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-11 h-11 rounded-xl bg-white p-0.5 object-contain" />
       <div>
@@ -2589,7 +2927,6 @@ async def cp_empanelment_page():
           class="w-full border border-slate-300 rounded-xl px-3 py-2 outline-none" />
       </div>
 
-      <!-- Terms & Conditions -->
       <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-[11px] text-slate-700 space-y-1.5 max-h-48 overflow-y-auto">
         <p class="font-extrabold text-slate-900 uppercase tracking-wide">Terms &amp; Conditions (CP Empanelment)</p>
         <ul class="list-disc pl-4 space-y-1 leading-relaxed">
