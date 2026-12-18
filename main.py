@@ -1403,7 +1403,7 @@ async def crm_dashboard():
       const escaped = r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`);
       csvLines.push(escaped.join(","));
     });
-    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob([csvLines.join("\\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1432,7 +1432,7 @@ async def crm_dashboard():
     const res = await fetch(`/api/daily-report?pwd=${encodeURIComponent(crmPwd)}`);
     const data = await res.json();
     if (data.status === "sent") alert(`✅ Daily Summary Report sent to ${data.sent_count} WhatsApp number(s)!`);
-    else alert("Report generated (set DAILY_REPORT_PHONES in Render to receive on WhatsApp):\n\n" + (data.report || ""));
+    else alert("Report generated (set DAILY_REPORT_PHONES in Render to receive on WhatsApp):\\n\\n" + (data.report || ""));
   }
 
   async function sendReminder(phone, name, visitDate) {
@@ -1639,7 +1639,7 @@ async def crm_dashboard():
     document.getElementById("invAvail").innerText = allInventory.filter(f => f.status === "Available").length;
     document.getElementById("invHold").innerText = allInventory.filter(f => f.status === "Hold").length;
     document.getElementById("invBooked").innerText = allInventory.filter(f => f.status === "Booked").length;
-    updateInventoryCharts();
+    setTimeout(updateInventoryCharts, 50);
 
     const filtered = allInventory.filter(f => {
       const matchCarpet = invCarpetFilter === "ALL" || String(f.carpet).includes(invCarpetFilter);
