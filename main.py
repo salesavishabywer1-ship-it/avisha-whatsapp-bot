@@ -2225,9 +2225,12 @@ async def customer_inquiry_form():
         <div>
           <label class="block text-xs font-bold text-slate-600 mb-1">Buying Timeline</label>
           <select id="timeline" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="Immediate">Immediate</option>
+            <option value="Immediate">Immediate (0–1 Month)</option>
             <option value="1-3 Months">1–3 Months</option>
             <option value="3-6 Months">3–6 Months</option>
+            <option value="6-12 Months">6–12 Months</option>
+            <option value="1 Year+">1 Year+</option>
+            <option value="Just Exploring">Just Exploring</option>
           </select>
         </div>
       </div>
@@ -2434,7 +2437,6 @@ async def inquiry_printable_qr(request: Request):
       <p class="text-base font-extrabold text-slate-900">Customer Inquiry Form</p>
       <p class="text-xs text-slate-600 mt-1">Scan this QR code to register your site visit &amp; get project details.</p>
     </div>
-    <p class="text-[10px] text-slate-400 break-all">{form_url}</p>
   </div>
   <button onclick="window.print()" class="no-print mt-6 bg-slate-900 text-amber-400 font-bold px-6 py-3 rounded-xl shadow-lg hover:bg-slate-800">
     🖨️ Print QR Standee
@@ -2700,7 +2702,6 @@ async def cp_register_printable_qr(request: Request):
       <p class="text-base font-extrabold text-slate-900">Channel Partner Registration</p>
       <p class="text-xs text-slate-600 mt-1">Scan this QR code to register your firm &amp; MahaRERA details (60 Days Lead Validity).</p>
     </div>
-    <p class="text-[10px] text-slate-400 break-all">{form_url}</p>
   </div>
   <button onclick="window.print()" class="no-print mt-6 bg-slate-900 text-amber-400 font-bold px-6 py-3 rounded-xl shadow-lg hover:bg-slate-800">
     🖨️ Print CP QR Standee
