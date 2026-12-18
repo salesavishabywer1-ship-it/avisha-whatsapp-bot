@@ -1429,6 +1429,7 @@ async def crm_dashboard():
   }
 
   async function sendDailyReport() {
+    if (!confirm("Send Daily Summary Report to all 3 partner WhatsApp numbers now?")) return;
     const res = await fetch(`/api/daily-report?pwd=${encodeURIComponent(crmPwd)}`);
     const data = await res.json();
     if (data.status === "sent") alert(`✅ Daily Summary Report sent to ${data.sent_count} WhatsApp number(s)!`);
