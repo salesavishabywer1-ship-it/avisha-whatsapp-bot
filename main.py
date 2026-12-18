@@ -1522,6 +1522,9 @@ async def crm_dashboard():
     if (s.includes("GMT") || s.includes("Standard Time")) {
       const d = new Date(s);
       if (!isNaN(d.getTime())) {
+        if (s.includes("00:00:00")) {
+          return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" });
+        }
         return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
       }
     }
@@ -1532,6 +1535,7 @@ async def crm_dashboard():
     return {
       ...l,
       date: formatIstDate(l.date),
+      visit_date: formatIstDate(l.visit_date),
       row: l.row_index || l.row || l.id,
       status: l.lead_status || l.status || "New Lead",
       temperature: l.temperature || "Warm",
@@ -2038,6 +2042,8 @@ async def api_submit_cp_lead(request: Request):
     req = str(body.get("requirement", "2 BHK")).strip()
     budget = str(body.get("budget", "-")).strip()
     visit_date = str(body.get("visit_date", "-")).strip() or "-"
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", visit_date):
+        visit_date = datetime.strptime(visit_date, "%Y-%m-%d").strftime("%d %b %Y")
     cp_name = str(body.get("cp_name", "")).strip() or "Channel Partner"
     cp_firm = str(body.get("cp_firm", "")).strip()
     cp_phone = re.sub(r"\D", "", str(body.get("cp_phone", "")))
