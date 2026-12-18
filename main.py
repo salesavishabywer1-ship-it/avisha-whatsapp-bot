@@ -1630,11 +1630,16 @@ async def crm_dashboard():
       ["#10b981", "#f59e0b", "#f43f5e"]
     );
 
-    const configs = ["2 BHK", "2.5 BHK", "3 BHK"];
-    const cAvail = configs.map(c => allInventory.filter(f => (f.config || "").includes(c) && (c !== "2 BHK" || !(f.config || "").includes("2.5")) && f.status === "Available").length);
-    const cHold = configs.map(c => allInventory.filter(f => (f.config || "").includes(c) && (c !== "2 BHK" || !(f.config || "").includes("2.5")) && f.status === "Hold").length);
-    const cBooked = configs.map(c => allInventory.filter(f => (f.config || "").includes(c) && (c !== "2 BHK" || !(f.config || "").includes("2.5")) && f.status === "Booked").length);
-
+   const configGroups = [
+      { label: "2 BHK (619)", match: f => String(f.carpet || "").includes("619") },
+      { label: "2 BHK (640)", match: f => String(f.carpet || "").includes("640") },
+      { label: "2.5 BHK (805)", match: f => String(f.carpet || "").includes("805") },
+      { label: "3 BHK (983)", match: f => String(f.carpet || "").includes("983") }
+    ];
+    const configs = configGroups.map(g => g.label);
+    const cAvail = configGroups.map(g => allInventory.filter(f => g.match(f) && f.status === "Available").length);
+    const cHold = configGroups.map(g => allInventory.filter(f => g.match(f) && f.status === "Hold").length);
+    const cBooked = configGroups.map(g => allInventory.filter(f => g.match(f) && f.status === "Booked").length);
     const ctx = document.getElementById("invConfigChart").getContext("2d");
     if (charts["invConfigChart"]) charts["invConfigChart"].destroy();
     charts["invConfigChart"] = new Chart(ctx, {
