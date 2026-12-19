@@ -1182,6 +1182,14 @@ async def crm_dashboard():
         <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500"><p class="text-xs text-amber-700 font-semibold">⏳ Hold</p><p id="invHold" class="text-2xl font-bold text-amber-600">0</p></div>
         <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500"><p class="text-xs text-rose-700 font-semibold">🔒 Booked / Sold</p><p id="invBooked" class="text-2xl font-bold text-rose-600">0</p></div>
       </div>
+      <!-- Type-wise Inventory Summary (2 BHK 619, 2 BHK 640, 2.5 BHK 805, 3 BHK 983) -->
+      <div class="bg-white p-3.5 rounded-2xl shadow-sm border border-slate-200 mb-4">
+        <div class="flex items-center justify-between mb-2.5">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#2B080C]">📊 Type-wise Summary (Kiti Gele / Kiti Rahile)</h3>
+          <span class="text-[10px] text-slate-500 font-semibold">Click card to filter</span>
+        </div>
+        <div id="invTypeSummary" class="grid grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+      </div>
       <div class="bg-white p-3 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2 items-center justify-between">
         <div class="flex flex-wrap gap-1.5">
           <button onclick="setInvFilter('ALL')" class="inv-f-btn bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-xl">All (48)</button>
@@ -1956,6 +1964,34 @@ async def crm_dashboard():
     document.getElementById("invAvail").innerText = allInventory.filter(f => f.status === "Available").length;
     document.getElementById("invHold").innerText = allInventory.filter(f => f.status === "Hold").length;
     document.getElementById("invBooked").innerText = allInventory.filter(f => f.status === "Booked").length;
+    const typeDefs = [
+      { key: "619", label: "2 BHK (619 sq.ft)", sub: "Regular 2 BHK" },
+      { key: "640", label: "2 BHK (640 sq.ft)", sub: "Motha 2 BHK" },
+      { key: "805", label: "2.5 BHK (805 sq.ft)", sub: "2.5 BHK" },
+      { key: "983", label: "3 BHK (983 sq.ft)", sub: "3 BHK" }
+    ];
+    const sumBox = document.getElementById("invTypeSummary");
+    if (sumBox) {
+      sumBox.innerHTML = typeDefs.map(t => {
+        const list = allInventory.filter(f => String(f.carpet || "").includes(t.key));
+        const tot = list.length;
+        const booked = list.filter(f => f.status === "Booked").length;
+        const hold = list.filter(f => f.status === "Hold").length;
+        const avail = list.filter(f => f.status === "Available").length;
+        const activeRing = invCarpetFilter === t.key ? "ring-2 ring-[#2B080C] bg-[#FCF9F4]" : "bg-slate-50 hover:bg-slate-100";
+        return `<div onclick="setInvFilter('${t.key}')" class="${activeRing} border border-slate-200 rounded-xl p-2.5 cursor-pointer transition">
+          <div class="flex items-center justify-between gap-1 mb-1.5">
+            <div><p class="text-xs font-extrabold text-[#2B080C]">${t.label}</p><p class="text-[10px] text-slate-500">${t.sub}</p></div>
+            <span class="text-[10px] font-extrabold bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded-md">Total: ${tot}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1 text-center text-[10px] font-bold">
+            <div class="bg-rose-100 text-rose-700 rounded-lg py-1"><span class="block text-sm font-extrabold">${booked}</span>Gele</div>
+            <div class="bg-amber-100 text-amber-800 rounded-lg py-1"><span class="block text-sm font-extrabold">${hold}</span>Hold</div>
+            <div class="bg-emerald-100 text-emerald-700 rounded-lg py-1"><span class="block text-sm font-extrabold">${avail}</span>Rahile</div>
+          </div>
+        </div>`;
+      }).join("");
+    }
     const filtered = allInventory.filter(f => (invCarpetFilter === "ALL" || String(f.carpet).includes(invCarpetFilter)) && (stFilter === "ALL" || f.status === stFilter));
     const floors = {}; filtered.forEach(f => { const fl = f.floor || "Other"; if (!floors[fl]) floors[fl] = []; floors[fl].push(f); });
     const floorNames = Object.keys(floors).sort((a, b) => (parseInt(a) || 99) - (parseInt(b) || 99));
@@ -2026,8 +2062,8 @@ async def crm_dashboard():
       return;
     }
     const m = {
-      location: "📍 *AVISHA Residences — Site Location*\nBhoir Colony, Chinchwad, Pune - 411033\n🗺️ https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
-      plans: "✨ *AVISHA RESIDENCES — CARPET AREA & CONFIGURATIONS* ✨\n_A Gift of Graceful Living • WER1 Group, Chinchwad_\n\n🏡 *Spacious Residences (RERA Carpet):*\n▪ *2 BHK (Type A):* 619 sq.ft.\n▪ *2 BHK (Type B):* 640 sq.ft.\n▪ *2.5 BHK:* 805 sq.ft.\n▪ *3 BHK:* 983 sq.ft.\n\n🌟 *Why Choose AVISHA?*\n✔ 0 Shared Walls — Complete Privacy & Ventilation\n✔ Rooftop Lifestyle Amenities\n✔ MahaRERA Reg.: PR1260002602876\n\n_Reply *Visit* to book your Site Visit or ask for a detailed Cost Sheet!_"
+      location: "📍 *AVISHA Residences — Site Location*\\nBhoir Colony, Chinchwad, Pune - 411033\\n🗺️ https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
+      plans: "✨ *AVISHA RESIDENCES — CARPET AREA & CONFIGURATIONS* ✨\\n_A Gift of Graceful Living • WER1 Group, Chinchwad_\\n\\n🏡 *Spacious Residences (RERA Carpet):*\\n▪ *2 BHK (Type A):* 619 sq.ft.\\n▪ *2 BHK (Type B):* 640 sq.ft.\\n▪ *2.5 BHK:* 805 sq.ft.\\n▪ *3 BHK:* 983 sq.ft.\\n\\n🌟 *Why Choose AVISHA?*\\n✔ 0 Shared Walls — Complete Privacy & Ventilation\\n✔ Rooftop Lifestyle Amenities\\n✔ MahaRERA Reg.: PR1260002602876\\n\\n_Reply *Visit* to book your Site Visit or ask for a detailed Cost Sheet!_"
     }[t];
     await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, message: m }) });
     loadChats();
