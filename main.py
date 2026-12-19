@@ -334,6 +334,26 @@ async def send_brochure(to_phone: str, lang: str = "en"):
     return False
 
 
+@app.post("/api/doc-audit")
+async def api_doc_audit(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    doc_no = str(body.get("doc_no", "")).strip()
+    doc_type = str(body.get("doc_type", "DOC")).strip()
+    if not doc_no:
+        return JSONResponse(content={"error": "Missing doc_no"}, status_code=400)
+    await sync_lead_to_sheet({
+        "action": "log_chat",
+        "timestamp": now_ist_str(),
+        "phone": "DOC_AUDIT",
+        "name": doc_type,
+        "sender": "system",
+        "message": f"USED_{doc_type}: {doc_no} | Client: {body.get('client', '')} | Flat: {body.get('flat', '')}",
+    })
+    return {"status": "ok"}
+
+
 async def sync_lead_to_sheet(payload: dict):
     if not GOOGLE_SHEET_WEBHOOK_URL:
         return {"status": "no_url"}
@@ -1678,6 +1698,58 @@ async def crm_dashboard():
   document.getElementById("ltDate").valueAsDate = new Date();
   (function(){ const dd = new Date(); dd.setDate(dd.getDate() + 10); document.getElementById("ltDueDate").valueAsDate = dd; })();
   let currentLetterType = "welcome";
+  let usedDocNos = new Set(JSON.parse(localStorage.getItem("avisha_used_doc_nos") || "[]"));
+
+  function normDocNo(s) {
+    return String(s || "").trim().toUpperCase().replace(/\s+/g, "");
+  }
+
+  function hydrateUsedDocNosFromChats() {
+    (allChats || []).forEach(th => {
+      (th.messages || []).forEach(m => {
+        const txt = String(m.text || "");
+        const matches = txt.match(/AVS[-/]?(?:WL|AL|DL)?[-/]?2026[-/]?\d+/gi) || [];
+        matches.forEach(x => usedDocNos.add(normDocNo(x)));
+      });
+    });
+    try { localStorage.setItem("avisha_used_doc_nos", JSON.stringify(Array.from(usedDocNos))); } catch (e) {}
+  }
+
+  function isDocNoUsed(docNo) {
+    const n = normDocNo(docNo);
+    if (!n) return false;
+    hydrateUsedDocNosFromChats();
+    return usedDocNos.has(n);
+  }
+
+  function markDocNoUsed(docNo, docType, clientName, flatNo) {
+    const n = normDocNo(docNo);
+    if (!n) return;
+    usedDocNos.add(n);
+    try { localStorage.setItem("avisha_used_doc_nos", JSON.stringify(Array.from(usedDocNos))); } catch (e) {}
+    if (crmPwd) {
+      fetch("/api/doc-audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pwd: crmPwd, doc_no: n, doc_type: docType || "DOC", client: clientName || "", flat: flatNo || "" })
+      }).catch(() => {});
+      // Record audit log via leads/add-free webhook? No, keep main.py clean without extra sheet action changes.
+    }
+  }
+
+  function guardDocNoBeforeAction(docNo, docType, clientName, flatNo) {
+    const raw = String(docNo || "").trim();
+    if (!raw) {
+      alert("Please enter a Reference / Receipt Number (duplicate numbers are blocked).");
+      return false;
+    }
+    if (isDocNoUsed(raw)) {
+      alert(`❌ Duplicate Number Blocked! "${raw}" has already been used. Please enter a new unique number.`);
+      return false;
+    }
+    markDocNoUsed(raw, docType, clientName, flatNo);
+    return true;
+  }
   document.getElementById("outCsDate").innerText = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
   if (crmPwd) verifyAndStart(crmPwd);
@@ -1709,6 +1781,13 @@ async def crm_dashboard():
   }
 
   function printSection(mode) {
+    if (mode === "receipt") {
+      const rcNo = document.getElementById("rcNo").value.trim();
+      if (!guardDocNoBeforeAction(rcNo, "RECEIPT", document.getElementById("rcName").value, document.getElementById("rcFlatNo").value)) return;
+    } else if (mode === "letter") {
+      const refNo = document.getElementById("ltRefNo").value.trim();
+      if (!guardDocNoBeforeAction(refNo, currentLetterType.toUpperCase(), document.getElementById("ltName").value, document.getElementById("ltFlatNo").value)) return;
+    }
     const oldTitle = document.title;
     document.title = mode === "receipt" ? "Avisha_Payment_Receipt" : (mode === "letter" ? ("Avisha_" + currentLetterType + "_Letter") : "Avisha_Cost_Sheet");
     document.body.classList.remove("print-costsheet", "print-receipt", "print-letter");
@@ -1978,6 +2057,8 @@ async def crm_dashboard():
   async function sendReceiptWhatsApp() {
     const phone = cleanInPhoneJs(document.getElementById("rcPhone").value);
     if (phone.length < 12) return alert("Enter valid 10-digit Customer Mobile Number.");
+    const rcNo = document.getElementById("rcNo").value.trim();
+    if (!guardDocNoBeforeAction(rcNo, "RECEIPT", document.getElementById("rcName").value, document.getElementById("rcFlatNo").value)) return;
     const amt = Number(document.getElementById("rcAmount").value) || 0;
     const msg = `🧾 *AVISHA — OFFICIAL PAYMENT RECEIPT (CUSTOMER COPY)*\\n_Shreenath Bhavana Developers • WER1 Group_\\nGSTIN: 27AFQFS0784L1Z6\\n\\n• *Receipt No:* ${document.getElementById("rcNo").value}\\n• *Date:* ${document.getElementById("rcDate").value}\\n• *Flat No:* ${document.getElementById("rcFlatNo").value} (${document.getElementById("rcConfig").value})\\n• *Received From:* ${document.getElementById("rcName").value}\\n• *Amount:* *${fmtINR(amt)}/-* (${numberToIndianWords(amt)})\\n• *Mode:* ${document.getElementById("rcMode").value} | *Ref:* ${document.getElementById("rcRef").value || "-"}\\n• *Bank:* ${document.getElementById("rcBank").value || "-"}\\n• *Towards:* ${document.getElementById("rcMilestone").value}\\n\\n_Subject to realisation of Cheque/DD/Online Transfer. All payments strictly in favour of SHREENATH BHAVANA DEVELOPERS._\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876`;
     try {
@@ -2005,7 +2086,7 @@ async def crm_dashboard():
     document.getElementById("ltDemandFields").classList.toggle("hidden", t !== "demand");
     document.getElementById("ltBookingFields").classList.toggle("hidden", t === "demand");
     const refPrefix = t === "allotment" ? "AL" : (t === "demand" ? "DL" : "WL");
-    document.getElementById("ltRefNo").value = `AVS/${refPrefix}/2026/001`;
+    document.getElementById("ltRefNo").value = `AVS/${refPrefix}/2026/`;
     document.getElementById("ltBannerTitle").innerText = t === "allotment" ? "ALLOTMENT LETTER" : (t === "demand" ? "DEMAND LETTER" : "WELCOME LETTER");
     renderLetter();
   }
@@ -2137,6 +2218,8 @@ async def crm_dashboard():
   async function sendLetterWhatsApp() {
     const phone = cleanInPhoneJs(document.getElementById("ltPhone").value);
     if (phone.length < 12) return alert("Enter valid 10-digit Customer Mobile Number.");
+    const refNo = document.getElementById("ltRefNo").value.trim();
+    if (!guardDocNoBeforeAction(refNo, currentLetterType.toUpperCase(), document.getElementById("ltName").value, document.getElementById("ltFlatNo").value)) return;
     const msg = renderLetter();
     try {
       const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("ltName").value || "Client", message: msg }) });
@@ -2292,6 +2375,7 @@ async def crm_dashboard():
     const badge = document.getElementById("unreadBadge");
     if (totalUnread > 0) { badge.innerText = totalUnread; badge.classList.remove("hidden"); } else badge.classList.add("hidden");
     document.getElementById("chatContacts").innerHTML = allChats.map(c => `<div onclick="selectChatThread('${c.phone}', '${(c.name || "").replace(/'/g, "")}')" class="p-3 cursor-pointer ${c.phone === activeChatPhone ? 'bg-emerald-50' : 'bg-white'}"><p class="font-bold text-sm truncate">${c.name || c.phone}</p><p class="text-[11px] text-slate-500">+${c.phone}</p></div>`).join("") || `<p class="p-4 text-xs text-slate-400">No chats yet.</p>`;
+    hydrateUsedDocNosFromChats();
     if (activeChatPhone) renderActiveChatMessages();
   }
   async function selectChatThread(phone, name) {
