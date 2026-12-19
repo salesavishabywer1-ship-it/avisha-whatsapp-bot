@@ -24,18 +24,18 @@ SITE_MAPS_URL = os.getenv(
     "https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
 )
 CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
-# Fakta 1 Admin number (Live messages & leads alerts sathi)
 ADMIN_ALERT_PHONE = os.getenv("ADMIN_ALERT_PHONE", "")
-# 3 Numbers comma ne separate (Fakta roj ratri 9:00 PM Daily Report sathi)
 DAILY_REPORT_PHONES = os.getenv("DAILY_REPORT_PHONES", "")
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# In-memory user session & live chat store (synced with Google Sheet 'Chats' tab)
+# In-memory stores (synced with Google Sheet)
 user_sessions = {}
 chat_threads = {}
 message_counter = 0
 chats_hydrated = False
+calling_list_cache = []
+calling_hydrated = False
 
 
 def now_ist_str():
@@ -90,12 +90,7 @@ def log_chat_message(phone: str, name: str, sender: str, text: str, persist: boo
     thread["last_seq"] = message_counter
     if sender == "customer":
         thread["unread"] = thread.get("unread", 0) + 1
-    thread["messages"].append({
-        "seq": message_counter,
-        "sender": sender,
-        "text": text,
-        "time": ts,
-    })
+    thread["messages"].append({"seq": message_counter, "sender": sender, "text": text, "time": ts})
     if len(thread["messages"]) > 100:
         thread["messages"] = thread["messages"][-100:]
 
@@ -116,8 +111,7 @@ async def hydrate_chats_from_sheet():
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
             resp = await client.get(url)
             data = resp.json()
-            rows = data.get("chats", [])
-            for r in rows:
+            for r in data.get("chats", []):
                 ph = re.sub(r"\D", "", str(r.get("phone", "")))
                 if not ph:
                     continue
@@ -147,7 +141,23 @@ async def hydrate_chats_from_sheet():
         print("Hydrate chats error:", e)
 
 
-# Multi-language Content Dictionary
+async def fetch_calling_list_from_sheet():
+    global calling_list_cache, calling_hydrated
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return calling_list_cache
+    try:
+        url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=calling_list"
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            data = resp.json()
+            if "calling_list" in data and isinstance(data["calling_list"], list):
+                calling_list_cache = data["calling_list"]
+                calling_hydrated = True
+    except Exception as e:
+        print("Calling list fetch error:", e)
+    return calling_list_cache
+
+
 MESSAGES = {
     "en": {
         "ask_bhk": "Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nWhich flat configuration are you looking for? Please select an option below:",
@@ -194,16 +204,8 @@ async def send_whatsapp_text(to_phone: str, text: str, sender_role: str = "bot",
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return False
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": to_phone,
-        "type": "text",
-        "text": {"body": text},
-    }
+    headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"}
+    payload = {"messaging_product": "whatsapp", "to": to_phone, "type": "text", "text": {"body": text}}
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(url, headers=headers, json=payload)
         return resp.status_code < 400
@@ -215,23 +217,13 @@ async def send_whatsapp_buttons(to_phone: str, body_text: str, buttons: list):
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-        "Content-Type": "application/json",
-    }
-    btn_payload = [
-        {"type": "reply", "reply": {"id": b["id"], "title": b["title"][:20]}}
-        for b in buttons[:3]
-    ]
+    headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"}
+    btn_payload = [{"type": "reply", "reply": {"id": b["id"], "title": b["title"][:20]}} for b in buttons[:3]]
     payload = {
         "messaging_product": "whatsapp",
         "to": to_phone,
         "type": "interactive",
-        "interactive": {
-            "type": "button",
-            "body": {"text": body_text},
-            "action": {"buttons": btn_payload},
-        },
+        "interactive": {"type": "button", "body": {"text": body_text}, "action": {"buttons": btn_payload}},
     }
     async with httpx.AsyncClient(timeout=15.0) as client:
         await client.post(url, headers=headers, json=payload)
@@ -243,10 +235,7 @@ async def send_whatsapp_list(to_phone: str, body_text: str, button_label: str, s
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"}
     payload = {
         "messaging_product": "whatsapp",
         "to": to_phone,
@@ -254,10 +243,7 @@ async def send_whatsapp_list(to_phone: str, body_text: str, button_label: str, s
         "interactive": {
             "type": "list",
             "body": {"text": body_text},
-            "action": {
-                "button": button_label[:20],
-                "sections": [{"title": section_title[:24], "rows": rows[:10]}],
-            },
+            "action": {"button": button_label[:20], "sections": [{"title": section_title[:24], "rows": rows[:10]}]},
         },
     }
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -271,19 +257,12 @@ async def send_date_picker(to_phone: str, lang: str = "en"):
         d = today + timedelta(days=i)
         date_val = d.strftime("%d %b %Y")
         day_name = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))
-        rows.append({
-            "id": f"vdate_{date_val}",
-            "title": f"{day_name}, {d.strftime('%d %b')}"[:24],
-            "description": date_val,
-        })
-    prompt = "📅 Please select your preferred *Site Visit Date*:"
-    btn = "Choose Date"
+        rows.append({"id": f"vdate_{date_val}", "title": f"{day_name}, {d.strftime('%d %b')}"[:24], "description": date_val})
+    prompt, btn = "📅 Please select your preferred *Site Visit Date*:", "Choose Date"
     if lang == "mr":
-        prompt = "📅 कृपया आपली पसंतीची *साइट व्हिजिट तारीख* निवडा:"
-        btn = "तारीख निवडा"
+        prompt, btn = "📅 कृपया आपली पसंतीची *साइट व्हिजिट तारीख* निवडा:", "तारीख निवडा"
     elif lang == "hi":
-        prompt = "📅 कृपया अपनी पसंदीदा *साइट विज़िट तारीख* चुनें:"
-        btn = "तारीख चुनें"
+        prompt, btn = "📅 कृपया अपनी पसंदीदा *साइट विज़िट तारीख* चुनें:", "तारीख चुनें"
     await send_whatsapp_list(to_phone, prompt, btn, "Available Dates", rows)
 
 
@@ -295,14 +274,11 @@ async def send_time_picker(to_phone: str, selected_date: str, lang: str = "en"):
         ("slot_05_07", "5:00 PM - 7:00 PM", "Evening Visit"),
     ]
     rows = [{"id": s[0], "title": s[1], "description": s[2]} for s in slots]
-    prompt = f"⏰ Great! Now choose a *Time Slot* for *{selected_date}*:"
-    btn = "Choose Time"
+    prompt, btn = f"⏰ Great! Now choose a *Time Slot* for *{selected_date}*:", "Choose Time"
     if lang == "mr":
-        prompt = f"⏰ उत्तम! आता *{selected_date}* साठी *वेळ* निवडा:"
-        btn = "वेळ निवडा"
+        prompt, btn = f"⏰ उत्तम! आता *{selected_date}* साठी *वेळ* निवडा:", "वेळ निवडा"
     elif lang == "hi":
-        prompt = f"⏰ बढ़िया! अब *{selected_date}* के लिए *समय* चुनें:"
-        btn = "समय चुनें"
+        prompt, btn = f"⏰ बढ़िया! अब *{selected_date}* के लिए *समय* चुनें:", "समय चुनें"
     await send_whatsapp_list(to_phone, prompt, btn, "Time Slots", rows)
 
 
@@ -348,19 +324,14 @@ async def send_brochure(to_phone: str, lang: str = "en"):
                         "filename": "Avisha_Brochure.pdf",
                     },
                 }
-                await client.post(
-                    msg_url,
-                    headers={**auth_headers, "Content-Type": "application/json"},
-                    json=payload,
-                )
+                await client.post(msg_url, headers={**auth_headers, "Content-Type": "application/json"}, json=payload)
                 return True
 
     if BROCHURE_PDF_URL:
         await send_whatsapp_text(to_phone, t["brochure_fallback"].format(url=BROCHURE_PDF_URL))
         return True
-    else:
-        await send_whatsapp_text(to_phone, t["brochure_pending"])
-        return False
+    await send_whatsapp_text(to_phone, t["brochure_pending"])
+    return False
 
 
 async def sync_lead_to_sheet(payload: dict):
@@ -380,8 +351,7 @@ async def fetch_leads_from_sheet():
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         resp = await client.get(GOOGLE_SHEET_WEBHOOK_URL)
         try:
-            data = resp.json()
-            return data.get("leads", [])
+            return resp.json().get("leads", [])
         except Exception:
             return []
 
@@ -399,7 +369,6 @@ async def fetch_inventory_from_sheet():
 
 
 def check_60day_duplicate(cust_phone: str, existing_leads: list):
-    """Checks if last 10 digits of phone already exist in sheet (60-day CP lock check)."""
     target = re.sub(r"\D", "", cust_phone or "")[-10:]
     if len(target) < 10:
         return None
@@ -418,11 +387,7 @@ def check_60day_duplicate(cust_phone: str, existing_leads: list):
                 except Exception:
                     continue
             if days_ago is None or days_ago <= 60:
-                return {
-                    "prev_source": prev_source,
-                    "prev_date": prev_date_str,
-                    "days_ago": days_ago,
-                }
+                return {"prev_source": prev_source, "prev_date": prev_date_str, "days_ago": days_ago}
     return None
 
 
@@ -487,24 +452,17 @@ async def verify_whatsapp_webhook(
 async def handle_whatsapp_message(request: Request):
     data = await request.json()
     try:
-        entries = data.get("entry", [])
-        for entry in entries:
+        for entry in data.get("entry", []):
             for change in entry.get("changes", []):
                 value = change.get("value", {})
                 messages = value.get("messages", [])
                 contacts = value.get("contacts", [])
-                profile_name = (
-                    contacts[0].get("profile", {}).get("name", "WhatsApp Lead")
-                    if contacts
-                    else "WhatsApp Lead"
-                )
+                profile_name = contacts[0].get("profile", {}).get("name", "WhatsApp Lead") if contacts else "WhatsApp Lead"
 
                 for msg in messages:
                     from_phone = msg.get("from", "")
                     msg_type = msg.get("type", "")
-                    text_body = ""
-                    button_id = ""
-
+                    text_body, button_id = "", ""
                     if msg_type == "text":
                         text_body = msg.get("text", {}).get("body", "").strip()
                     elif msg_type == "interactive":
@@ -520,41 +478,32 @@ async def handle_whatsapp_message(request: Request):
 
                     log_chat_message(from_phone, profile_name, "customer", text_body)
 
-                    # Live alerts FAKTA 1 ADMIN_ALERT_PHONE var jatil
                     clean_ph = re.sub(r"\D", "", from_phone)
                     admin_ph = re.sub(r"\D", "", ADMIN_ALERT_PHONE)
                     if len(admin_ph) == 10:
                         admin_ph = "91" + admin_ph
-
                     if admin_ph and clean_ph != admin_ph:
                         alert_msg = (
                             f"🔔 *New Message on Avisha Bot!*\n"
-                            f"👤 *Name:* {profile_name}\n"
-                            f"📱 *Phone:* +{clean_ph}\n"
-                            f"💬 *Msg:* {text_body}\n\n"
+                            f"👤 *Name:* {profile_name}\n📱 *Phone:* +{clean_ph}\n💬 *Msg:* {text_body}\n\n"
                             f"👉 Open CRM: https://avisha-whatsapp-bot.onrender.com/crm"
                         )
                         await send_whatsapp_text(admin_ph, alert_msg, sender_role="bot", log_to_crm=False)
 
                     if chat_threads.get(clean_ph, {}).get("bot_paused"):
                         continue
-
                     await process_bot_conversation(from_phone, profile_name, text_body, button_id)
     except Exception as e:
         print("Webhook Error:", e)
-
     return JSONResponse(content={"status": "received"}, status_code=200)
 
 
 async def process_bot_conversation(phone: str, name: str, text: str, button_id: str):
-    session = user_sessions.get(
-        phone, {"step": "start", "name": name, "req": "-", "budget": "-", "lang": "en"}
-    )
+    session = user_sessions.get(phone, {"step": "start", "name": name, "req": "-", "budget": "-", "lang": "en"})
     lower_text = text.lower()
     lang = session.get("lang", "en")
     t = MESSAGES.get(lang, MESSAGES["en"])
 
-    # A. Handle Date Selection (List Reply)
     if button_id.startswith("vdate_"):
         selected_date = button_id.replace("vdate_", "").strip()
         session["visit_date"] = selected_date
@@ -563,112 +512,57 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         await send_time_picker(phone, selected_date, lang)
         return
 
-    # B. Handle Time Slot Selection (List Reply)
     if button_id.startswith("slot_"):
         date_str = session.get("visit_date", (datetime.now(IST) + timedelta(days=1)).strftime("%d %b %Y"))
         time_slot = text or "10:00 AM - 12:00 PM"
         visit_full = f"{date_str}, {time_slot}"
-
         await sync_lead_to_sheet({
-            "action": "upsert",
-            "name": session.get("name", name),
-            "phone": phone,
-            "requirement": session.get("req", "-"),
-            "budget": session.get("budget", "-"),
-            "visit_date": visit_full,
-            "lead_status": "Site Visit Scheduled",
-            "temperature": "Hot",
+            "action": "upsert", "name": session.get("name", name), "phone": phone,
+            "requirement": session.get("req", "-"), "budget": session.get("budget", "-"),
+            "visit_date": visit_full, "lead_status": "Site Visit Scheduled", "temperature": "Hot",
             "notes": f"Booked Slot: {visit_full} ({lang.upper()})",
         })
         session["step"] = "completed"
         user_sessions[phone] = session
-
-        await send_whatsapp_text(
-            phone,
-            t["confirmed_visit"].format(
-                date_str=date_str,
-                time_slot=time_slot,
-                maps_url=SITE_MAPS_URL,
-            ),
-        )
+        await send_whatsapp_text(phone, t["confirmed_visit"].format(date_str=date_str, time_slot=time_slot, maps_url=SITE_MAPS_URL))
         return
 
-    # C. Trigger Site Visit Date Picker
     if button_id in ["pick_visit_date", "visit_weekend", "visit_tomorrow"] or "visit" in lower_text or "व्हिजिट" in lower_text or "विज़िट" in lower_text:
         await send_date_picker(phone, lang)
         return
 
-    # D. Callback Request
     if button_id == "call_me":
         await sync_lead_to_sheet({
-            "action": "upsert",
-            "name": session.get("name", name),
-            "phone": phone,
-            "requirement": session.get("req", "-"),
-            "budget": session.get("budget", "-"),
-            "lead_status": "Contacted",
-            "temperature": "Hot",
-            "notes": f"Requested Callback ({lang.upper()})",
+            "action": "upsert", "name": session.get("name", name), "phone": phone,
+            "requirement": session.get("req", "-"), "budget": session.get("budget", "-"),
+            "lead_status": "Contacted", "temperature": "Hot", "notes": f"Requested Callback ({lang.upper()})",
         })
         await send_whatsapp_text(phone, t["confirmed_call"])
         return
 
-    # E. Language Selection
     if button_id in ["lang_en", "lang_mr", "lang_hi"] or lower_text in ["english", "मराठी", "marathi", "हिंदी", "hindi"]:
-        if button_id == "lang_mr" or lower_text in ["मराठी", "marathi"]:
-            lang = "mr"
-        elif button_id == "lang_hi" or lower_text in ["हिंदी", "hindi"]:
-            lang = "hi"
-        else:
-            lang = "en"
-        session["lang"] = lang
-        session["step"] = "asked_bhk"
+        lang = "mr" if (button_id == "lang_mr" or lower_text in ["मराठी", "marathi"]) else ("hi" if (button_id == "lang_hi" or lower_text in ["हिंदी", "hindi"]) else "en")
+        session["lang"], session["step"] = lang, "asked_bhk"
         user_sessions[phone] = session
         t = MESSAGES[lang]
-        await send_whatsapp_buttons(
-            phone,
-            t["ask_bhk"].format(name=session["name"]),
-            [
-                {"id": "req_2bhk", "title": "2 BHK"},
-                {"id": "req_2_5bhk", "title": "2.5 BHK"},
-                {"id": "req_3bhk", "title": "3 BHK"},
-            ],
-        )
+        await send_whatsapp_buttons(phone, t["ask_bhk"].format(name=session["name"]), [
+            {"id": "req_2bhk", "title": "2 BHK"}, {"id": "req_2_5bhk", "title": "2.5 BHK"}, {"id": "req_3bhk", "title": "3 BHK"},
+        ])
         return
 
-    # F. BHK Selection
     if button_id in ["req_2bhk", "req_2_5bhk", "req_3bhk"] or any(k in lower_text for k in ["2 bhk", "2bhk", "2.5", "3 bhk", "3bhk"]):
-        if "2.5" in lower_text or button_id == "req_2_5bhk":
-            req = "2.5 BHK"
-        elif "3" in lower_text or button_id == "req_3bhk":
-            req = "3 BHK"
-        else:
-            req = "2 BHK"
-        session["req"] = req
-        session["step"] = "asked_budget"
+        req = "2.5 BHK" if ("2.5" in lower_text or button_id == "req_2_5bhk") else ("3 BHK" if ("3" in lower_text or button_id == "req_3bhk") else "2 BHK")
+        session["req"], session["step"] = req, "asked_budget"
         user_sessions[phone] = session
         await sync_lead_to_sheet({
-            "action": "upsert",
-            "name": session["name"],
-            "phone": phone,
-            "requirement": req,
-            "campaign": "WhatsApp Bot",
-            "lead_status": "New Lead",
-            "temperature": "Warm",
-            "notes": f"Selected {req} ({lang.upper()})",
+            "action": "upsert", "name": session["name"], "phone": phone, "requirement": req,
+            "campaign": "WhatsApp Bot", "lead_status": "New Lead", "temperature": "Warm", "notes": f"Selected {req} ({lang.upper()})",
         })
-        await send_whatsapp_buttons(
-            phone,
-            t["ask_budget"].format(name=session["name"], req=req),
-            [
-                {"id": "bud_70_80", "title": "70L - 80L"},
-                {"id": "bud_80_1cr", "title": "80L - 1 Cr"},
-                {"id": "bud_1cr_120", "title": "1 Cr - 1.20 Cr"},
-            ],
-        )
+        await send_whatsapp_buttons(phone, t["ask_budget"].format(name=session["name"], req=req), [
+            {"id": "bud_70_80", "title": "70L - 80L"}, {"id": "bud_80_1cr", "title": "80L - 1 Cr"}, {"id": "bud_1cr_120", "title": "1 Cr - 1.20 Cr"},
+        ])
         return
 
-    # G. Budget Selection
     if button_id in ["bud_70_80", "bud_80_1cr", "bud_1cr_120"] or session.get("step") == "asked_budget":
         if button_id == "bud_70_80" or "70" in lower_text:
             budget = "70L - 80L"
@@ -678,69 +572,31 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
             budget = "1 Cr - 1.20 Cr"
         else:
             budget = text if text else "70L - 80L"
-        session["budget"] = budget
-        session["step"] = "asked_visit"
+        session["budget"], session["step"] = budget, "asked_visit"
         user_sessions[phone] = session
         await sync_lead_to_sheet({
-            "action": "upsert",
-            "name": session["name"],
-            "phone": phone,
-            "requirement": session.get("req", "-"),
-            "budget": budget,
-            "campaign": "WhatsApp Bot",
-            "lead_status": "New Lead",
-            "temperature": "Hot",
+            "action": "upsert", "name": session["name"], "phone": phone, "requirement": session.get("req", "-"),
+            "budget": budget, "campaign": "WhatsApp Bot", "lead_status": "New Lead", "temperature": "Hot",
             "notes": f"Config: {session.get('req', '-')} | Budget: {budget} ({lang.upper()})",
         })
         await send_brochure(phone, lang)
-        await send_whatsapp_buttons(
-            phone,
-            t["brochure_sent"].format(name=session["name"], req=session.get("req", "-"), budget=budget),
-            [
-                {"id": "pick_visit_date", "title": t["btn_pick_date"]},
-                {"id": "call_me", "title": t["btn_call"]},
-            ],
-        )
+        await send_whatsapp_buttons(phone, t["brochure_sent"].format(name=session["name"], req=session.get("req", "-"), budget=budget), [
+            {"id": "pick_visit_date", "title": t["btn_pick_date"]}, {"id": "call_me", "title": t["btn_call"]},
+        ])
         return
 
-    # H. Brochure Keyword
     if "brochure" in lower_text or "pdf" in lower_text or button_id == "get_brochure":
-        await sync_lead_to_sheet({
-            "action": "upsert",
-            "name": session["name"],
-            "phone": phone,
-            "campaign": "WhatsApp Bot",
-            "notes": f"Requested Brochure ({lang.upper()})",
-        })
+        await sync_lead_to_sheet({"action": "upsert", "name": session["name"], "phone": phone, "campaign": "WhatsApp Bot", "notes": f"Requested Brochure ({lang.upper()})"})
         await send_brochure(phone, lang)
         return
 
-    # I. Welcome / Language Prompt
-    session["step"] = "asked_lang"
-    session["name"] = name
+    session["step"], session["name"] = "asked_lang", name
     user_sessions[phone] = session
-    await sync_lead_to_sheet({
-        "action": "upsert",
-        "name": name,
-        "phone": phone,
-        "campaign": "WhatsApp Bot",
-        "lead_status": "New Lead",
-        "temperature": "Warm",
-    })
-    lang_welcome = (
-        f"Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\n"
-        "Please select your preferred language:\n"
-        "कृपया आपली भाषा निवडा / कृपया अपनी भाषा चुनें:"
-    )
-    await send_whatsapp_buttons(
-        phone,
-        lang_welcome,
-        [
-            {"id": "lang_en", "title": "English"},
-            {"id": "lang_mr", "title": "मराठी"},
-            {"id": "lang_hi", "title": "हिंदी"},
-        ],
-    )
+    await sync_lead_to_sheet({"action": "upsert", "name": name, "phone": phone, "campaign": "WhatsApp Bot", "lead_status": "New Lead", "temperature": "Warm"})
+    lang_welcome = f"Welcome to *AVISHA by WER1 Group*, *{name}*! 🙏\n\nPlease select your preferred language:\nकृपया आपली भाषा निवडा / कृपया अपनी भाषा चुनें:"
+    await send_whatsapp_buttons(phone, lang_welcome, [
+        {"id": "lang_en", "title": "English"}, {"id": "lang_mr", "title": "मराठी"}, {"id": "lang_hi", "title": "हिंदी"},
+    ])
 
 
 # ---------------------------------------------------------
@@ -764,8 +620,7 @@ async def handle_meta_ads_lead(request: Request):
         for entry in body.get("entry", []):
             for change in entry.get("changes", []):
                 if change.get("field") == "leadgen":
-                    value = change.get("value", {})
-                    leadgen_id = value.get("leadgen_id")
+                    leadgen_id = change.get("value", {}).get("leadgen_id")
                     if leadgen_id and WHATSAPP_TOKEN:
                         await fetch_and_process_meta_lead(leadgen_id)
     except Exception as e:
@@ -780,10 +635,8 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
         if resp.status_code != 200:
             return
         data = resp.json()
-
-    field_data = data.get("field_data", [])
     lead_name, lead_phone, lead_req, lead_budget = "Meta Ad Lead", "", "-", "-"
-    for item in field_data:
+    for item in data.get("field_data", []):
         fname = item.get("name", "").lower()
         fval = item.get("values", [""])[0]
         if "name" in fname:
@@ -796,28 +649,18 @@ async def fetch_and_process_meta_lead(leadgen_id: str):
             lead_budget = fval
     if len(lead_phone) == 10:
         lead_phone = "91" + lead_phone
-
     await sync_lead_to_sheet({
-        "action": "upsert",
-        "name": lead_name,
-        "phone": lead_phone,
-        "requirement": lead_req,
-        "budget": lead_budget,
-        "campaign": "Meta Lead Ad",
-        "lead_status": "New Lead",
-        "temperature": "Warm",
-        "notes": f"Lead ID: {leadgen_id}",
+        "action": "upsert", "name": lead_name, "phone": lead_phone, "requirement": lead_req,
+        "budget": lead_budget, "campaign": "Meta Lead Ad", "lead_status": "New Lead",
+        "temperature": "Warm", "notes": f"Lead ID: {leadgen_id}",
     })
     if lead_phone:
-        await send_whatsapp_text(
-            lead_phone,
-            f"Thank you for inquiring about *AVISHA by WER1 Group*, *{lead_name}*! 🙏\n\nWe have shared the project E-Brochure below. Our sales executive will connect with you shortly.",
-        )
+        await send_whatsapp_text(lead_phone, f"Thank you for inquiring about *AVISHA by WER1 Group*, *{lead_name}*! 🙏\n\nWe have shared the project E-Brochure below. Our sales executive will connect with you shortly.")
         await send_brochure(lead_phone, "en")
 
 
 # ---------------------------------------------------------
-# 4. DAILY SUMMARY REPORT (3 NUMBERS) & SITE VISIT REMINDER
+# 4. DAILY SUMMARY REPORT & SITE VISIT REMINDER
 # ---------------------------------------------------------
 @app.get("/api/daily-report")
 async def api_daily_report(pwd: str = Query("")):
@@ -825,33 +668,20 @@ async def api_daily_report(pwd: str = Query("")):
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     leads = await fetch_leads_from_sheet()
     inv = await fetch_inventory_from_sheet()
-
-    total_leads = len(leads)
-    hot_leads = sum(1 for l in leads if l.get("temperature") == "Hot")
-    new_leads = sum(1 for l in leads if l.get("lead_status") == "New Lead")
-    visits = sum(1 for l in leads if "Site Visit" in str(l.get("lead_status", "")))
-    booked_leads = sum(1 for l in leads if l.get("lead_status") == "Booked")
-
-    inv_avail = sum(1 for f in inv if f.get("status") == "Available")
-    inv_hold = sum(1 for f in inv if f.get("status") == "Hold")
-    inv_booked = sum(1 for f in inv if f.get("status") == "Booked")
-
     report_text = (
-        f"📊 *AVISHA Daily Summary Report*\n"
-        f"📅 _{now_ist_str()}_\n\n"
+        f"📊 *AVISHA Daily Summary Report*\n📅 _{now_ist_str()}_\n\n"
         f"*Leads Overview:*\n"
-        f"• Total Leads: *{total_leads}*\n"
-        f"• 🔥 Hot Leads: *{hot_leads}*\n"
-        f"• 🆕 New Leads: *{new_leads}*\n"
-        f"• 📍 Site Visits: *{visits}*\n"
-        f"• 🏆 Booked: *{booked_leads}*\n\n"
+        f"• Total Leads: *{len(leads)}*\n"
+        f"• 🔥 Hot Leads: *{sum(1 for l in leads if l.get('temperature') == 'Hot')}*\n"
+        f"• 🆕 New Leads: *{sum(1 for l in leads if l.get('lead_status') == 'New Lead')}*\n"
+        f"• 📍 Site Visits: *{sum(1 for l in leads if 'Site Visit' in str(l.get('lead_status', '')))}*\n"
+        f"• 🏆 Booked: *{sum(1 for l in leads if l.get('lead_status') == 'Booked')}*\n\n"
         f"*48-Flat Inventory:*\n"
-        f"• ✅ Available: *{inv_avail}*\n"
-        f"• ⏳ Hold: *{inv_hold}*\n"
-        f"• 🔒 Booked/Sold: *{inv_booked}*\n\n"
+        f"• ✅ Available: *{sum(1 for f in inv if f.get('status') == 'Available')}*\n"
+        f"• ⏳ Hold: *{sum(1 for f in inv if f.get('status') == 'Hold')}*\n"
+        f"• 🔒 Booked/Sold: *{sum(1 for f in inv if f.get('status') == 'Booked')}*\n\n"
         f"👉 Open CRM: https://avisha-whatsapp-bot.onrender.com/crm"
     )
-
     raw_phones = DAILY_REPORT_PHONES if DAILY_REPORT_PHONES.strip() else ADMIN_ALERT_PHONE
     target_phones = []
     for p in raw_phones.split(","):
@@ -860,18 +690,11 @@ async def api_daily_report(pwd: str = Query("")):
             clean_p = "91" + clean_p
         if clean_p and clean_p not in target_phones:
             target_phones.append(clean_p)
-
     sent_count = 0
     for ph in target_phones:
-        ok = await send_whatsapp_text(ph, report_text, sender_role="bot", log_to_crm=False)
-        if ok:
+        if await send_whatsapp_text(ph, report_text, sender_role="bot", log_to_crm=False):
             sent_count += 1
-
-    return {
-        "status": "sent" if sent_count > 0 else "no_phones",
-        "sent_count": sent_count,
-        "report": report_text,
-    }
+    return {"status": "sent" if sent_count > 0 else "no_phones", "sent_count": sent_count, "report": report_text}
 
 
 @app.post("/api/leads/remind")
@@ -882,47 +705,32 @@ async def api_send_visit_reminder(request: Request):
     phone = re.sub(r"\D", "", str(body.get("phone", "")))
     if len(phone) == 10:
         phone = "91" + phone
-    name = body.get("name", "Sir/Madam")
-    visit_date = body.get("visit_date", "-")
+    name, visit_date = body.get("name", "Sir/Madam"), body.get("visit_date", "-")
     if not phone:
         return JSONResponse(content={"error": "Missing phone"}, status_code=400)
-
     if visit_date and visit_date != "-":
-        msg = (
-            f"Hello *{name}*! 🙏\n\n"
-            f"This is a friendly reminder for your upcoming *Site Visit* at *AVISHA by WER1 Group*:\n"
-            f"📅 *Schedule:* {visit_date}\n"
-            f"📍 *Google Maps Location:* {SITE_MAPS_URL}\n\n"
-            f"Looking forward to welcoming you! Feel free to reply if you need any help with directions."
-        )
+        msg = f"Hello *{name}*! 🙏\n\nThis is a friendly reminder for your upcoming *Site Visit* at *AVISHA by WER1 Group*:\n📅 *Schedule:* {visit_date}\n📍 *Google Maps Location:* {SITE_MAPS_URL}\n\nLooking forward to welcoming you!"
     else:
-        msg = (
-            f"Hello *{name}*! 🙏\n\n"
-            f"Thank you for your interest in *AVISHA by WER1 Group* (2, 2.5 & 3 BHK Residences, Chinchwad).\n"
-            f"Would you like to visit our site this week? Reply *Visit* to book your preferred date & time slot!\n\n"
-            f"📍 *Location:* {SITE_MAPS_URL}"
-        )
+        msg = f"Hello *{name}*! 🙏\n\nThank you for your interest in *AVISHA by WER1 Group* (2, 2.5 & 3 BHK Residences, Chinchwad).\nWould you like to visit our site this week? Reply *Visit* to book your preferred slot!\n\n📍 *Location:* {SITE_MAPS_URL}"
     ok = await send_whatsapp_text(phone, msg, sender_role="agent")
     return {"status": "sent" if ok else "failed"}
 
 
 # ---------------------------------------------------------
-# 5. CUSTOM WEB APP CRM, INVENTORY & LIVE WHATSAPP API
+# 5. CRM APIs: LEADS, INVENTORY, CHATS & SEPARATE CALLING_LIST
 # ---------------------------------------------------------
 @app.get("/api/leads")
 async def api_get_leads(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    leads = await fetch_leads_from_sheet()
-    return {"leads": leads}
+    return {"leads": await fetch_leads_from_sheet()}
 
 
 @app.get("/api/inventory")
 async def api_get_inventory(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    inv = await fetch_inventory_from_sheet()
-    return {"inventory": inv}
+    return {"inventory": await fetch_inventory_from_sheet()}
 
 
 @app.post("/api/inventory/update")
@@ -930,17 +738,82 @@ async def api_update_inventory(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    res = await sync_lead_to_sheet({
-        "action": "update_inventory",
-        "row": body.get("row"),
-        "status": body.get("status"),
-        "buyer_name": body.get("buyer_name", ""),
-        "buyer_phone": body.get("buyer_phone", ""),
-        "booking_date": body.get("booking_date", ""),
-        "price_token": body.get("price_token", ""),
-        "notes": body.get("notes", ""),
+    return await sync_lead_to_sheet({
+        "action": "update_inventory", "row": body.get("row"), "status": body.get("status"),
+        "buyer_name": body.get("buyer_name", ""), "buyer_phone": body.get("buyer_phone", ""),
+        "booking_date": body.get("booking_date", ""), "price_token": body.get("price_token", ""), "notes": body.get("notes", ""),
     })
-    return res
+
+
+@app.get("/api/calling-list")
+async def api_get_calling_list(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    return {"calling_list": await fetch_calling_list_from_sheet()}
+
+
+@app.post("/api/calling-list/bulk-add")
+async def api_bulk_add_calling(request: Request):
+    global calling_list_cache
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    raw_items = body.get("items", [])
+    added_items = []
+    ts = now_ist_str()
+    next_id = len(calling_list_cache) + 2
+    for it in raw_items:
+        ph = re.sub(r"\D", "", str(it.get("phone", "")))
+        if len(ph) == 10:
+            ph = "91" + ph
+        if len(ph) < 10:
+            continue
+        rec = {
+            "row": next_id, "date_added": ts,
+            "name": str(it.get("name", "Contact")).strip() or "Contact",
+            "phone": ph, "category": str(it.get("category", "Old Leads")).strip(),
+            "status": "Pending", "next_followup": str(it.get("next_followup", "")).strip(),
+            "last_called": "-", "notes": str(it.get("notes", "")).strip(),
+        }
+        next_id += 1
+        calling_list_cache.insert(0, rec)
+        added_items.append(rec)
+    if added_items:
+        await sync_lead_to_sheet({"action": "bulk_add_calling", "items": added_items})
+    return {"status": "ok", "added": len(added_items)}
+
+
+@app.post("/api/calling-list/update")
+async def api_update_calling(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = re.sub(r"\D", "", str(body.get("phone", "")))
+    if len(phone) == 10:
+        phone = "91" + phone
+    status, next_fu, notes = body.get("status", "Called"), body.get("next_followup", ""), body.get("notes", "")
+    last_called = now_ist_str()
+    for c in calling_list_cache:
+        if re.sub(r"\D", "", str(c.get("phone", "")))[-10:] == phone[-10:]:
+            c["status"], c["next_followup"], c["notes"], c["last_called"] = status, next_fu, notes, last_called
+            break
+    await sync_lead_to_sheet({
+        "action": "update_calling", "phone": phone, "status": status,
+        "next_followup": next_fu, "last_called": last_called, "notes": notes,
+    })
+    return {"status": "ok"}
+
+
+@app.post("/api/calling-list/delete")
+async def api_delete_calling(request: Request):
+    global calling_list_cache
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = re.sub(r"\D", "", str(body.get("phone", "")))
+    calling_list_cache = [c for c in calling_list_cache if re.sub(r"\D", "", str(c.get("phone", "")))[-10:] != phone[-10:]]
+    await sync_lead_to_sheet({"action": "delete_calling", "phone": phone})
+    return {"status": "ok"}
 
 
 @app.get("/api/chats")
@@ -949,11 +822,7 @@ async def api_get_chats(pwd: str = Query("")):
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     if not chats_hydrated:
         await hydrate_chats_from_sheet()
-    sorted_threads = sorted(
-        chat_threads.values(),
-        key=lambda x: x.get("last_seq", 0),
-        reverse=True,
-    )
+    sorted_threads = sorted(chat_threads.values(), key=lambda x: x.get("last_seq", 0), reverse=True)
     return {"chats": sorted_threads, "latest_seq": message_counter}
 
 
@@ -1005,11 +874,8 @@ async def api_send_chat_brochure(request: Request):
 
 @app.post("/api/chats/send_media")
 async def api_send_chat_media(
-    pwd: str = Form(""),
-    phone: str = Form(""),
-    name: str = Form("Lead"),
-    caption: str = Form(""),
-    file: UploadFile = File(...),
+    pwd: str = Form(""), phone: str = Form(""), name: str = Form("Lead"),
+    caption: str = Form(""), file: UploadFile = File(...),
 ):
     if pwd != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
@@ -1018,38 +884,28 @@ async def api_send_chat_media(
         clean_phone = "91" + clean_phone
     if not clean_phone or not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return JSONResponse(content={"error": "Missing config or phone"}, status_code=400)
-
     file_bytes = await file.read()
     mime_type = file.content_type or "application/octet-stream"
     filename = file.filename or "attachment"
     is_image = mime_type.startswith("image/")
-
     upload_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
     headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
-    files = {"file": (filename, file_bytes, mime_type)}
-    data_form = {"messaging_product": "whatsapp"}
-
     async with httpx.AsyncClient(timeout=30.0) as client:
-        up_resp = await client.post(upload_url, headers=headers, data=data_form, files=files)
+        up_resp = await client.post(upload_url, headers=headers, data={"messaging_product": "whatsapp"}, files={"file": (filename, file_bytes, mime_type)})
         if up_resp.status_code >= 400:
-            return JSONResponse(content={"error": "Media upload failed", "details": up_resp.text}, status_code=400)
+            return JSONResponse(content={"error": "Media upload failed"}, status_code=400)
         media_id = up_resp.json().get("id")
         msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-        if is_image:
-            payload = {"messaging_product": "whatsapp", "to": clean_phone, "type": "image", "image": {"id": media_id, "caption": caption}}
-        else:
-            payload = {"messaging_product": "whatsapp", "to": clean_phone, "type": "document", "document": {"id": media_id, "filename": filename, "caption": caption}}
-        send_resp = await client.post(
-            msg_url,
-            headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"},
-            json=payload,
+        payload = (
+            {"messaging_product": "whatsapp", "to": clean_phone, "type": "image", "image": {"id": media_id, "caption": caption}}
+            if is_image else
+            {"messaging_product": "whatsapp", "to": clean_phone, "type": "document", "document": {"id": media_id, "filename": filename, "caption": caption}}
         )
-
+        send_resp = await client.post(msg_url, headers={**headers, "Content-Type": "application/json"}, json=payload)
     if clean_phone in chat_threads:
         chat_threads[clean_phone]["bot_paused"] = True
         chat_threads[clean_phone]["unread"] = 0
-    label = f"📎 Sent file: {filename}" + (f"\n{caption}" if caption else "")
-    log_chat_message(clean_phone, name, "agent", label)
+    log_chat_message(clean_phone, name, "agent", f"📎 Sent file: {filename}" + (f"\n{caption}" if caption else ""))
     return {"status": "sent" if send_resp.status_code < 400 else "error"}
 
 
@@ -1070,16 +926,11 @@ async def api_update_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    res = await sync_lead_to_sheet({
-        "action": "update_status",
-        "row": body.get("row"),
-        "lead_status": body.get("status"),
-        "temperature": body.get("temperature"),
-        "budget": body.get("budget"),
-        "visit_date": body.get("visit_date"),
-        "notes": body.get("notes"),
+    return await sync_lead_to_sheet({
+        "action": "update_status", "row": body.get("row"), "lead_status": body.get("status"),
+        "temperature": body.get("temperature"), "budget": body.get("budget"),
+        "visit_date": body.get("visit_date"), "notes": body.get("notes"),
     })
-    return res
 
 
 @app.post("/api/leads/delete")
@@ -1088,12 +939,9 @@ async def api_delete_lead(request: Request):
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     clean_phone = re.sub(r"\D", "", str(body.get("phone", "")))
-    if clean_phone in chat_threads:
-        del chat_threads[clean_phone]
-    if clean_phone in user_sessions:
-        del user_sessions[clean_phone]
-    res = await sync_lead_to_sheet({"action": "delete", "row": body.get("row"), "phone": clean_phone})
-    return res
+    chat_threads.pop(clean_phone, None)
+    user_sessions.pop(clean_phone, None)
+    return await sync_lead_to_sheet({"action": "delete", "row": body.get("row"), "phone": clean_phone})
 
 
 @app.post("/api/leads/add")
@@ -1104,21 +952,18 @@ async def api_add_lead(request: Request):
     phone = re.sub(r"\D", "", body.get("phone", ""))
     if len(phone) == 10:
         phone = "91" + phone
-    res = await sync_lead_to_sheet({
-        "action": "upsert",
-        "name": body.get("name", "Walk-in / Call Lead"),
-        "phone": phone,
-        "requirement": body.get("requirement", "-"),
-        "budget": body.get("budget", "-"),
-        "campaign": body.get("source", "Manual CRM"),
-        "visit_date": body.get("visit_date", "-"),
-        "lead_status": body.get("status", "New Lead"),
-        "temperature": body.get("temperature", "Warm"),
+    return await sync_lead_to_sheet({
+        "action": "upsert", "name": body.get("name", "Walk-in / Call Lead"), "phone": phone,
+        "requirement": body.get("requirement", "-"), "budget": body.get("budget", "-"),
+        "campaign": body.get("source", "Manual CRM"), "visit_date": body.get("visit_date", "-"),
+        "lead_status": body.get("status", "New Lead"), "temperature": body.get("temperature", "Warm"),
         "notes": body.get("notes", ""),
     })
-    return res
 
 
+# ---------------------------------------------------------
+# 6. MAIN CRM WEB APP (/crm)
+# ---------------------------------------------------------
 @app.get("/crm", response_class=HTMLResponse)
 async def crm_dashboard():
     html_content = """<!DOCTYPE html>
@@ -1126,28 +971,29 @@ async def crm_dashboard():
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha CRM | Sales, Inventory, Cost Sheet & WhatsApp</title>
+  <title>Avisha CRM | Sales, Calling, Inventory, Cost Sheet & Receipt</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/jpeg" href="/icon.jpeg" />
   <link rel="apple-touch-icon" href="/icon.jpeg" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Avisha CRM" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     @media print {
-      body * { visibility: hidden; }
-      #costSheetPrintArea, #costSheetPrintArea * { visibility: visible; }
-      #costSheetPrintArea { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none !important; border: none !important; }
+      body * { visibility: hidden !important; }
+      body.print-costsheet #costSheetPrintArea, body.print-costsheet #costSheetPrintArea * { visibility: visible !important; }
+      body.print-costsheet #costSheetPrintArea { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none !important; border: none !important; padding: 8px !important; }
+      body.print-receipt #receiptPrintArea, body.print-receipt #receiptPrintArea * { visibility: visible !important; }
+      body.print-receipt #receiptPrintArea { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none !important; border: none !important; padding: 6px !important; }
       .no-print { display: none !important; }
+      .page-break { page-break-before: always; }
     }
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 font-sans">
 
-  <!-- Incoming Message Toast Banner -->
   <div id="toastBanner" onclick="openToastChat()" class="hidden fixed top-4 right-4 left-4 sm:left-auto sm:w-96 bg-emerald-900 text-white p-3.5 rounded-2xl shadow-2xl border-2 border-emerald-400 z-50 cursor-pointer flex items-center justify-between gap-3">
     <div>
       <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-300">🔔 New WhatsApp Message</p>
@@ -1164,671 +1010,565 @@ async def crm_dashboard():
         <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-12 h-12 rounded-xl object-contain border border-slate-200" />
         <div>
           <h1 class="text-2xl font-bold text-slate-900">Avisha CRM</h1>
-          <p class="text-xs text-slate-500">WER1 Group — Sales & Inventory</p>
+          <p class="text-xs text-slate-500">Shreenath Bhavana Developers • WER1 Group</p>
         </div>
       </div>
-      <input id="pwdInput" type="password" placeholder="Enter CRM Password"
-        class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-amber-500" />
-      <button onclick="login()" class="w-full bg-slate-900 text-white font-semibold py-2 rounded-lg hover:bg-slate-800">
-        Open CRM
-      </button>
+      <input id="pwdInput" type="password" placeholder="Enter CRM Password" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+      <button onclick="login()" class="w-full bg-slate-900 text-white font-semibold py-2 rounded-lg hover:bg-slate-800">Open CRM</button>
       <p id="loginErr" class="text-red-600 text-xs mt-2 hidden">Invalid password. Try again.</p>
     </div>
   </div>
 
   <!-- Main CRM Dashboard -->
   <div id="crmApp" class="hidden max-w-6xl mx-auto p-3 sm:p-4 pb-20">
-    <!-- Top Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-4 rounded-2xl shadow-md mb-4">
+    <div class="no-print flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white p-4 rounded-2xl shadow-md mb-4">
       <div class="flex items-center gap-3">
         <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-xl bg-white p-0.5 object-contain" />
         <div>
           <h1 class="text-lg sm:text-xl font-bold tracking-wide">Avisha CRM</h1>
-          <p class="text-[11px] text-slate-300">IST Live Synced • Chats Saved in Sheet</p>
+          <p class="text-[11px] text-amber-300">Shreenath Bhavana Developers • WER1 Group</p>
         </div>
       </div>
       <div class="flex flex-wrap gap-1.5">
-        <button id="tabLeadsBtn" onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs px-3 py-2 rounded-xl">📊 Leads</button>
-        <button id="tabInvBtn" onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-amber-500">🏢 Inventory</button>
-        <button id="tabCostBtn" onclick="switchTab('costsheet')" class="bg-yellow-400 text-slate-950 font-bold text-xs px-3 py-2 rounded-xl hover:bg-yellow-300">💰 Cost Sheet</button>
-        <button id="tabChatBtn" onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-emerald-500">
+        <button onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs px-3 py-2 rounded-xl">📊 Leads</button>
+        <button onclick="switchTab('calling')" class="bg-blue-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-blue-500">📞 Calling</button>
+        <button onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-amber-500">🏢 Inventory</button>
+        <button onclick="switchTab('costsheet')" class="bg-yellow-400 text-slate-950 font-bold text-xs px-3 py-2 rounded-xl hover:bg-yellow-300">💰 Cost Sheet</button>
+        <button onclick="switchTab('receipt')" class="bg-rose-500 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-rose-400">🧾 Receipt</button>
+        <button onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-emerald-500">
           💬 Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
         </button>
-        <a href="/inquiry" target="_blank" class="bg-orange-500 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-orange-400">📋 Inquiry Form</a>
-        <a href="/inquiry-qr" target="_blank" class="bg-slate-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-slate-500">📱 Form QR</a>
-        <a href="/cp-register" target="_blank" class="bg-amber-700 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-amber-600">🤝 CP Reg</a>
-        <a href="/cp-register-qr" target="_blank" class="bg-stone-600 text-white font-bold text-xs px-3 py-2 rounded-xl hover:bg-stone-500">📱 CP QR</a>
-        <button onclick="sendDailyReport()" class="bg-purple-600 text-white font-semibold text-xs px-3 py-2 rounded-xl hover:bg-purple-500" title="Send Summary Report to 3 Numbers">📋 Report</button>
-        <button onclick="exportLeadsCSV()" class="bg-sky-600 text-white font-semibold text-xs px-3 py-2 rounded-xl hover:bg-sky-500" title="Download Leads Excel/CSV">⬇️ Leads</button>
-        <button onclick="exportInventoryCSV()" class="bg-teal-600 text-white font-semibold text-xs px-3 py-2 rounded-xl hover:bg-teal-500" title="Download Inventory Excel/CSV">⬇️ Inv</button>
-        <button id="notifBtn" onclick="enableNotifications()" class="bg-indigo-600 text-white font-semibold text-xs px-2.5 py-2 rounded-xl hover:bg-indigo-500">🔔</button>
-        <button onclick="openAddModal()" class="bg-amber-400 text-slate-950 font-semibold text-xs px-3 py-2 rounded-xl hover:bg-amber-300">+ Lead</button>
-        <button onclick="refreshAll()" class="bg-slate-700 text-white text-xs px-2.5 py-2 rounded-xl hover:bg-slate-600">↻</button>
+        <a href="/inquiry" target="_blank" class="bg-orange-500 text-white font-bold text-xs px-2.5 py-2 rounded-xl">📋 Form</a>
+        <a href="/cp-register" target="_blank" class="bg-amber-700 text-white font-bold text-xs px-2.5 py-2 rounded-xl">🤝 CP</a>
+        <button onclick="sendDailyReport()" class="bg-purple-600 text-white font-semibold text-xs px-2.5 py-2 rounded-xl">📋 Report</button>
+        <button onclick="openAddModal()" class="bg-amber-400 text-slate-950 font-semibold text-xs px-3 py-2 rounded-xl">+ Lead</button>
+        <button onclick="refreshAll()" class="bg-slate-700 text-white text-xs px-2.5 py-2 rounded-xl">↻</button>
       </div>
     </div>
 
-    <!-- VIEW 1: LEADS & GRAPHS -->
+    <!-- VIEW 1: LEADS -->
     <div id="leadsView">
       <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
-          <p class="text-xs text-slate-500">Total Leads</p>
-          <p id="statTotal" class="text-2xl font-bold">0</p>
-        </div>
-        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
-          <p class="text-xs text-rose-700 font-semibold">🔥 Hot Leads</p>
-          <p id="statHot" class="text-2xl font-bold text-rose-600">0</p>
-        </div>
-        <div class="bg-sky-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-sky-500">
-          <p class="text-xs text-sky-700 font-semibold">🆕 New Leads</p>
-          <p id="statNew" class="text-2xl font-bold text-sky-600">0</p>
-        </div>
-        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
-          <p class="text-xs text-amber-700 font-semibold">📍 Site Visits</p>
-          <p id="statVisits" class="text-2xl font-bold text-amber-600">0</p>
-        </div>
-        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1">
-          <p class="text-xs text-emerald-700 font-semibold">🏆 Booked</p>
-          <p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p>
-        </div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800"><p class="text-xs text-slate-500">Total Leads</p><p id="statTotal" class="text-2xl font-bold">0</p></div>
+        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500"><p class="text-xs text-rose-700 font-semibold">🔥 Hot Leads</p><p id="statHot" class="text-2xl font-bold text-rose-600">0</p></div>
+        <div class="bg-sky-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-sky-500"><p class="text-xs text-sky-700 font-semibold">🆕 New Leads</p><p id="statNew" class="text-2xl font-bold text-sky-600">0</p></div>
+        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500"><p class="text-xs text-amber-700 font-semibold">📍 Site Visits</p><p id="statVisits" class="text-2xl font-bold text-amber-600">0</p></div>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500 col-span-2 sm:col-span-1"><p class="text-xs text-emerald-700 font-semibold">🏆 Booked</p><p id="statBooked" class="text-2xl font-bold text-emerald-600">0</p></div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Lead Temperature (Hot / Warm / Cold)</h3>
-          <div class="w-44 h-44"><canvas id="tempChart"></canvas></div>
-        </div>
-        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Configuration Demand (BHK)</h3>
-          <div class="w-44 h-44"><canvas id="bhkChart"></canvas></div>
-        </div>
-        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Budget Distribution</h3>
-          <div class="w-44 h-44"><canvas id="budgetChart"></canvas></div>
-        </div>
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center"><h3 class="text-xs font-bold uppercase text-slate-500 mb-2">Lead Temperature</h3><div class="w-44 h-44"><canvas id="tempChart"></canvas></div></div>
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center"><h3 class="text-xs font-bold uppercase text-slate-500 mb-2">Configuration Demand</h3><div class="w-44 h-44"><canvas id="bhkChart"></canvas></div></div>
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center"><h3 class="text-xs font-bold uppercase text-slate-500 mb-2">Budget Distribution</h3><div class="w-44 h-44"><canvas id="budgetChart"></canvas></div></div>
       </div>
 
       <div class="bg-white p-3.5 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2">
-        <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..."
-          class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
-        <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm font-medium">
-          <option value="ALL">All Temp (Hot/Cold)</option>
-          <option value="Hot">🔥 Hot</option>
-          <option value="Warm">🌤️ Warm</option>
-          <option value="Cold">❄️ Cold</option>
-        </select>
-        <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
-          <option value="ALL">All Status</option>
-          <option value="New Lead">New Lead</option>
-          <option value="Contacted">Contacted</option>
-          <option value="Site Visit Scheduled">Site Visit Scheduled</option>
-          <option value="Site Visit Done">Site Visit Done</option>
-          <option value="Booked">Booked</option>
-          <option value="Not Interested">Not Interested</option>
-        </select>
-        <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
-          <option value="ALL">All BHK</option>
-          <option value="2 BHK">2 BHK</option>
-          <option value="2.5 BHK">2.5 BHK</option>
-          <option value="3 BHK">3 BHK</option>
-        </select>
-        <select id="budgetFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm">
-          <option value="ALL">All Budget</option>
-          <option value="70L - 80L">70L - 80L</option>
-          <option value="80L - 1 Cr">80L - 1 Cr</option>
-          <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
-        </select>
-        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold">
-          <option value="ALL">All Sources</option>
-          <option value="WALKIN">🚶 Site Walk-in</option>
-          <option value="FACEBOOK">📘 Facebook</option>
-          <option value="INSTAGRAM">📸 Instagram</option>
-          <option value="WHATSAPP">💬 WhatsApp Bot</option>
-          <option value="CP">🤝 Channel Partner</option>
-          <option value="PHONE">📞 Phone Call</option>
-          <option value="REFERENCE">⭐ Reference</option>
-        </select>
+        <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..." class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
+        <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Temp</option><option value="Hot">🔥 Hot</option><option value="Warm">🌤️ Warm</option><option value="Cold">❄️ Cold</option></select>
+        <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Status</option><option value="New Lead">New Lead</option><option value="Contacted">Contacted</option><option value="Site Visit Scheduled">Site Visit Scheduled</option><option value="Site Visit Done">Site Visit Done</option><option value="Booked">Booked</option><option value="Not Interested">Not Interested</option></select>
+        <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All BHK</option><option value="2 BHK">2 BHK</option><option value="2.5 BHK">2.5 BHK</option><option value="3 BHK">3 BHK</option></select>
+        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="WALKIN">🚶 Walk-in</option><option value="FACEBOOK">📘 Facebook</option><option value="INSTAGRAM">📸 Instagram</option><option value="WHATSAPP">💬 WhatsApp Bot</option><option value="CP">🤝 CP</option></select>
+        <button onclick="exportLeadsCSV()" class="bg-sky-600 text-white font-semibold text-xs px-3 py-1.5 rounded-xl">⬇️ Export CSV</button>
       </div>
-
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
     </div>
 
-    <!-- VIEW 2: FLAT INVENTORY + SUMMARY CHARTS -->
+    <!-- VIEW 2: SEPARATE CALLING_LIST -->
+    <div id="callingView" class="hidden space-y-4">
+      <div class="grid grid-cols-3 gap-3">
+        <div class="bg-blue-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-blue-600"><p class="text-xs text-blue-700 font-semibold">⏳ Pending Calls</p><p id="clPending" class="text-2xl font-bold text-blue-700">0</p></div>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-600"><p class="text-xs text-emerald-700 font-semibold">✅ Called</p><p id="clCalled" class="text-2xl font-bold text-emerald-700">0</p></div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800"><p class="text-xs text-slate-500 font-semibold">📋 Total in Queue</p><p id="clTotal" class="text-2xl font-bold text-slate-900">0</p></div>
+      </div>
+
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-extrabold text-slate-900">📋 Bulk Import to Separate <span class="text-blue-600">Calling_List</span></h2>
+            <p class="text-[11px] text-slate-500">Original Meta/WhatsApp leads mix honar nahit. Paper/WhatsApp/Excel madhun numbers paste kara:</p>
+          </div>
+          <select id="bulkCategory" class="border-2 border-blue-400 bg-blue-50 rounded-xl px-3 py-1.5 text-xs font-bold text-blue-900">
+            <option value="Old Leads">🗂️ Old Leads</option>
+            <option value="CP Agent">🤝 CP Agent</option>
+          </select>
+        </div>
+        <textarea id="bulkPasteInput" rows="3" placeholder="Example:&#10;Rahul Patil 9822112233&#10;Sneha Kulkarni - 9130445566" class="w-full border border-slate-300 rounded-xl p-3 text-xs focus:ring-2 focus:ring-blue-500 outline-none"></textarea>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="parseBulkNumbers()" class="bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold text-xs px-4 py-2 rounded-xl">⚡ Parse Numbers</button>
+          <button id="saveParsedBtn" onclick="saveParsedToCallingList()" class="hidden bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4 py-2 rounded-xl">✅ Add All to Calling_List</button>
+          <span id="parseStatus" class="text-xs font-semibold text-slate-600 self-center"></span>
+        </div>
+        <div id="parsedPreview" class="hidden max-h-40 overflow-y-auto divide-y divide-slate-100 border rounded-xl p-2 bg-slate-50 text-xs"></div>
+      </div>
+
+      <div class="bg-white p-3 rounded-2xl shadow-sm flex flex-wrap gap-2 items-center">
+        <input id="clSearch" oninput="renderCallingList()" type="text" placeholder="Search name or phone..." class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs flex-1 min-w-[160px]" />
+        <select id="clCatFilter" onchange="renderCallingList()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-semibold">
+          <option value="ALL">All Categories</option><option value="Old Leads">🗂️ Old Leads</option><option value="CP Agent">🤝 CP Agent</option>
+        </select>
+        <select id="clStatusFilter" onchange="renderCallingList()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-semibold">
+          <option value="Pending">⏳ Pending Only</option><option value="ALL">All Status</option><option value="Interested">🔥 Interested</option><option value="Callback">📅 Callback</option><option value="Not Picked">📵 Not Picked</option><option value="Not Interested">❌ Not Interested</option>
+        </select>
+      </div>
+      <div id="callingListContainer" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+    </div>
+
+    <!-- VIEW 3: FLAT INVENTORY -->
     <div id="inventoryView" class="hidden">
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800">
-          <p class="text-xs text-slate-500">Total Flats</p>
-          <p id="invTotal" class="text-2xl font-bold">48</p>
-        </div>
-        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500">
-          <p class="text-xs text-emerald-700 font-semibold">✅ Available</p>
-          <p id="invAvail" class="text-2xl font-bold text-emerald-600">0</p>
-        </div>
-        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500">
-          <p class="text-xs text-amber-700 font-semibold">⏳ Hold</p>
-          <p id="invHold" class="text-2xl font-bold text-amber-600">0</p>
-        </div>
-        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500">
-          <p class="text-xs text-rose-700 font-semibold">🔒 Booked / Sold</p>
-          <p id="invBooked" class="text-2xl font-bold text-rose-600">0</p>
-        </div>
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800"><p class="text-xs text-slate-500">Total Flats</p><p id="invTotal" class="text-2xl font-bold">48</p></div>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500"><p class="text-xs text-emerald-700 font-semibold">✅ Available</p><p id="invAvail" class="text-2xl font-bold text-emerald-600">0</p></div>
+        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500"><p class="text-xs text-amber-700 font-semibold">⏳ Hold</p><p id="invHold" class="text-2xl font-bold text-amber-600">0</p></div>
+        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500"><p class="text-xs text-rose-700 font-semibold">🔒 Booked / Sold</p><p id="invBooked" class="text-2xl font-bold text-rose-600">0</p></div>
       </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Overall Inventory Status (48 Flats)</h3>
-          <div class="w-48 h-48"><canvas id="invStatusChart"></canvas></div>
-        </div>
-        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col items-center">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Availability by Configuration</h3>
-          <div class="w-full h-48"><canvas id="invConfigChart"></canvas></div>
-        </div>
-      </div>
-
       <div class="bg-white p-3 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2 items-center justify-between">
         <div class="flex flex-wrap gap-1.5">
           <button onclick="setInvFilter('ALL')" class="inv-f-btn bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-xl">All (48)</button>
-          <button onclick="setInvFilter('805')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">1 Series: 2.5 BHK (805)</button>
-          <button onclick="setInvFilter('619')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">2 Series: 2 BHK (619)</button>
-          <button onclick="setInvFilter('640')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">3 Series: 2 BHK (640)</button>
-          <button onclick="setInvFilter('983')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">4 Series: 3 BHK (983)</button>
+          <button onclick="setInvFilter('805')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">2.5 BHK (805)</button>
+          <button onclick="setInvFilter('619')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">2 BHK (619)</button>
+          <button onclick="setInvFilter('640')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">2 BHK (640)</button>
+          <button onclick="setInvFilter('983')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">3 BHK (983)</button>
         </div>
         <select id="invStatusFilter" onchange="renderInventory()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-semibold">
-          <option value="ALL">All Status</option>
-          <option value="Available">Available</option>
-          <option value="Hold">Hold</option>
-          <option value="Booked">Booked</option>
+          <option value="ALL">All Status</option><option value="Available">Available</option><option value="Hold">Hold</option><option value="Booked">Booked</option>
         </select>
       </div>
-
       <div id="inventoryList" class="space-y-4"></div>
     </div>
 
-    <!-- VIEW 3: INSTANT COST SHEET CALCULATOR -->
-    <div id="costsheetView" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3.5 text-sm">
-        <h2 class="text-base font-extrabold text-slate-900 border-b pb-2">💰 Instant Cost Sheet Calculator</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+    <!-- VIEW 4: OFFICIAL AVISHA FLAT COST SHEET & PAYMENT SCHEDULE -->
+    <div id="costsheetView" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- Input Controls -->
+      <div class="no-print lg:col-span-5 bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs h-fit">
+        <h2 class="text-base font-extrabold text-slate-900 border-b pb-2">💰 Official Flat Cost Sheet</h2>
+        <div class="grid grid-cols-2 gap-2.5">
           <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Select Flat (from Inventory)</label>
-            <select id="csFlatSelect" onchange="onCsFlatChange()" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-semibold">
-              <option value="">-- Choose Flat --</option>
+            <label class="block font-bold text-slate-600 mb-1">Select Flat (Inventory)</label>
+            <select id="csFlatSelect" onchange="onCsFlatChange()" class="w-full border rounded-xl px-2.5 py-2 bg-white font-semibold"><option value="">-- Custom / Choose Flat --</option></select>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-600 mb-1">Quick Preset Type</label>
+            <select id="csPreset" onchange="applyCsPreset()" class="w-full border border-amber-400 bg-amber-50 rounded-xl px-2.5 py-2 font-bold">
+              <option value="">-- Official Presets --</option>
+              <option value="101|2.5 BHK|805">101–1201 • 2.5 BHK (805 sq.ft)</option>
+              <option value="201|2 BHK|619">102–1202 • 2 BHK (619 sq.ft)</option>
+              <option value="301|2 BHK|640">103–1203 • 2 BHK (640 sq.ft)</option>
+              <option value="401|3 BHK|983">104–1204 • 3 BHK (983 sq.ft)</option>
             </select>
           </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Customer Name</label>
-            <input id="csCustName" oninput="calcCostSheet()" type="text" placeholder="e.g. Mr. Rahul Patil" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Customer WhatsApp</label>
-            <input id="csCustPhone" type="tel" placeholder="10-digit mobile" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Config</label>
-            <input id="csConfig" oninput="calcCostSheet()" type="text" value="2 BHK" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Carpet Area (sq.ft)</label>
-            <input id="csCarpet" oninput="calcCostSheet()" type="number" value="640" class="w-full border border-slate-300 rounded-xl px-3 py-2 font-bold" />
-          </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Customer Name</label><input id="csCustName" oninput="calcCostSheet()" type="text" placeholder="e.g. Mr. Rahul Patil" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Customer WhatsApp</label><input id="csCustPhone" type="tel" placeholder="10-digit mobile" class="w-full border rounded-xl px-2.5 py-2" /></div>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Floor No.</label>
-            <input id="csFloor" oninput="calcCostSheet()" type="number" value="1" min="1" max="12" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Base Rate (₹/sq.ft)</label>
-            <input id="csRate" oninput="calcCostSheet()" type="number" value="9500" class="w-full border border-slate-300 rounded-xl px-3 py-2 font-bold" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Floor Rise (₹/flr/sqft)</label>
-            <input id="csFloorRise" oninput="calcCostSheet()" type="number" value="50" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Flat No.</label><input id="csFlatNo" oninput="calcCostSheet()" type="text" value="103" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Type</label><input id="csConfig" oninput="calcCostSheet()" type="text" value="2 BHK" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Carpet (sq.ft)</label><input id="csCarpet" oninput="calcCostSheet()" type="number" value="640" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Infra & Parking (₹)</label>
-            <input id="csInfra" oninput="calcCostSheet()" type="number" value="350000" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">GST (%)</label>
-            <input id="csGstPct" oninput="calcCostSheet()" type="number" value="5" step="0.5" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Stamp Duty (%)</label>
-            <input id="csStampPct" oninput="calcCostSheet()" type="number" value="7" step="0.5" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Registration (₹)</label>
-            <input id="csReg" oninput="calcCostSheet()" type="number" value="30000" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Rate (₹/sq.ft)</label><input id="csRate" oninput="calcCostSheet()" type="number" value="11475" class="w-full border border-emerald-400 bg-emerald-50/40 rounded-xl px-2.5 py-2 font-bold" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Floor Rise (₹)</label><input id="csFloorRise" oninput="calcCostSheet()" type="number" value="0" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Legal (₹)</label><input id="csLegal" oninput="calcCostSheet()" type="number" value="15000" class="w-full border rounded-xl px-2.5 py-2" /></div>
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Maintenance (₹/sq.ft/mo)</label>
-            <input id="csMaintRate" oninput="calcCostSheet()" type="number" value="3" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Maint. Months (+18% GST)</label>
-            <input id="csMaintMonths" oninput="calcCostSheet()" type="number" value="24" class="w-full border border-slate-300 rounded-xl px-3 py-2" />
-          </div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Stamp Duty (%)</label><input id="csStampPct" oninput="calcCostSheet()" type="number" value="7" step="0.5" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Reg. Charges (₹)</label><input id="csReg" oninput="calcCostSheet()" type="number" value="30000" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">GST (%)</label><input id="csGstPct" oninput="calcCostSheet()" type="number" value="5" step="0.5" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        </div>
+        <div class="flex flex-wrap gap-2 pt-2 border-t">
+          <button onclick="sendCostSheetWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-3 rounded-xl">💬 Send on WhatsApp</button>
+          <button onclick="copyCostSheetText()" class="bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold py-2.5 px-3 rounded-xl">📋 Copy</button>
+          <button onclick="printSection('costsheet')" class="bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold py-2.5 px-3 rounded-xl">🖨️ Print / PDF</button>
         </div>
       </div>
 
-      <!-- Printable / Shareable Cost Sheet Card -->
-      <div id="costSheetPrintArea" class="bg-white p-5 rounded-2xl shadow-sm border-2 border-slate-900 flex flex-col justify-between">
-        <div>
-          <div class="flex items-center justify-between border-b-2 border-amber-400 pb-3 mb-3">
-            <div class="flex items-center gap-2.5">
-              <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-lg object-contain border" />
-              <div>
-                <h3 class="text-lg font-extrabold text-slate-900 tracking-wide">AVISHA RESIDENCES</h3>
-                <p class="text-[11px] font-semibold text-amber-600">Shreenath Bhavana Developers • WER1 Group</p>
-              </div>
-            </div>
-            <div class="text-right">
-              <span class="bg-slate-900 text-amber-400 text-[10px] font-bold px-2.5 py-1 rounded-full uppercase">Official Cost Sheet</span>
-              <p class="text-[10px] text-slate-500 mt-1">MahaRERA: PR1260002602876</p>
+      <!-- Printable Official Cost Sheet + Payment Schedule -->
+      <div id="costSheetPrintArea" class="lg:col-span-7 bg-white p-5 rounded-2xl shadow-sm border-2 border-slate-900 space-y-4">
+        <!-- Header matching Avisha Cost Sheet PDF -->
+        <div class="flex items-center justify-between border-b-2 border-amber-500 pb-3">
+          <div class="flex items-center gap-3">
+            <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-12 h-12 rounded-xl object-contain border" />
+            <div>
+              <h3 class="text-xl font-extrabold text-slate-900 tracking-wide">AVISHA <span class="text-amber-600 font-semibold text-sm">| FLAT COST SHEET</span></h3>
+              <p class="text-[10px] font-bold text-slate-600 uppercase">A Gift of Graceful Living • AVISHA - WER1 GROUP | CHINCHWAD, PUNE 411033</p>
+              <p class="text-[10px] font-semibold text-slate-500">PROJECT BY: SHREENATH BHAVANA DEVELOPERS</p>
             </div>
           </div>
-
-          <div class="bg-slate-50 rounded-xl p-3 mb-3 text-xs grid grid-cols-2 gap-1.5 border border-slate-200">
-            <p><strong>Client:</strong> <span id="outClient">Valued Customer</span></p>
-            <p><strong>Flat No:</strong> <span id="outFlat">-</span></p>
-            <p><strong>Configuration:</strong> <span id="outConfig">2 BHK</span></p>
-            <p><strong>Carpet Area:</strong> <span id="outCarpet">640</span> sq.ft</p>
+          <div class="text-right text-[10px]">
+            <span class="bg-slate-900 text-amber-400 font-bold px-2.5 py-1 rounded-full">WER1 GROUP</span>
+            <p class="font-bold text-slate-800 mt-1">ENQUIRY: 9130109252 / 8975462525</p>
+            <p class="text-slate-500">MahaRERA: PR1260002602876</p>
           </div>
-
-          <table class="w-full text-xs border-collapse">
-            <tbody class="divide-y divide-slate-200">
-              <tr><td class="py-2 text-slate-600">Basic Flat Cost (Carpet × Rate)</td><td id="outBasic" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr><td class="py-2 text-slate-600">Floor Rise Charges</td><td id="outFloorRise" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr><td class="py-2 text-slate-600">Infra, Amenities &amp; Parking</td><td id="outInfra" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr class="bg-slate-100 font-bold"><td class="py-2 px-2 text-slate-900">Agreement Value (A)</td><td id="outAgreement" class="py-2 px-2 text-right text-slate-900">₹0</td></tr>
-              <tr><td class="py-2 text-slate-600">GST (<span id="outGstLabel">5</span>%)</td><td id="outGst" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr><td class="py-2 text-slate-600">Stamp Duty (<span id="outStampLabel">7</span>%)</td><td id="outStamp" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr><td class="py-2 text-slate-600">Registration Charges</td><td id="outReg" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr><td class="py-2 text-slate-600">Maintenance (24 Months + 18% GST)</td><td id="outMaint" class="py-2 text-right font-semibold">₹0</td></tr>
-              <tr class="bg-slate-900 text-white text-sm font-extrabold">
-                <td class="py-3 px-2.5 rounded-l-xl">ALL-INCLUSIVE TOTAL</td>
-                <td id="outGrandTotal" class="py-3 px-2.5 text-right text-amber-400 rounded-r-xl">₹0</td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="text-[10px] text-slate-400 mt-3">* Indicative cost sheet valid for 7 days. Government taxes/duties subject to actuals. Site: Bhoir Colony, Chinchwad, Pune.</p>
         </div>
 
-        <div class="no-print flex flex-wrap gap-2 mt-4 pt-3 border-t border-slate-200">
-          <button onclick="sendCostSheetWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 px-3 rounded-xl">💬 Send via WhatsApp Bot</button>
-          <button onclick="copyCostSheetText()" class="bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold text-xs py-2.5 px-3 rounded-xl">📋 Copy Text</button>
-          <button onclick="window.print()" class="bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold text-xs py-2.5 px-3 rounded-xl">🖨️ Print / PDF</button>
+        <div class="bg-amber-50/60 border border-amber-200 rounded-xl px-3 py-2 flex flex-wrap justify-between text-xs">
+          <span><strong>Client Name:</strong> <span id="outClient">Valued Customer</span></span>
+          <span><strong>Unit / Flat No.:</strong> <span id="outFlat" class="font-extrabold">103</span></span>
+          <span><strong>Date:</strong> <span id="outCsDate"></span></span>
+        </div>
+
+        <!-- Flat-Wise Cost Details Table -->
+        <div>
+          <p class="text-[11px] font-extrabold uppercase tracking-wider text-slate-800 mb-1.5">FLAT-WISE COST DETAILS</p>
+          <div class="overflow-x-auto">
+            <table class="w-full text-[11px] border border-slate-300 border-collapse">
+              <thead class="bg-slate-900 text-amber-300">
+                <tr>
+                  <th class="border border-slate-700 p-1.5 text-left">FLAT NO.</th>
+                  <th class="border border-slate-700 p-1.5 text-left">TYPE</th>
+                  <th class="border border-slate-700 p-1.5 text-right">CARPET (SQ.FT.)</th>
+                  <th class="border border-slate-700 p-1.5 text-right">AGREEMENT VALUE (₹)</th>
+                  <th class="border border-slate-700 p-1.5 text-right">STAMP DUTY <span id="outStampLbl">7</span>% (₹)</th>
+                  <th class="border border-slate-700 p-1.5 text-right">REG. CHARGES (₹)</th>
+                  <th class="border border-slate-700 p-1.5 text-right">GST <span id="outGstLbl">5</span>% (₹)</th>
+                  <th class="border border-slate-700 p-1.5 text-right">LEGAL (₹)</th>
+                  <th class="border border-slate-700 p-1.5 text-right bg-amber-500 text-slate-950">TOTAL COST (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="font-bold text-slate-900 bg-white">
+                  <td id="tblFlat" class="border border-slate-300 p-2">103</td>
+                  <td id="tblType" class="border border-slate-300 p-2">2 BHK</td>
+                  <td id="tblCarpet" class="border border-slate-300 p-2 text-right">640</td>
+                  <td id="tblAgVal" class="border border-slate-300 p-2 text-right">73,44,000</td>
+                  <td id="tblStamp" class="border border-slate-300 p-2 text-right">5,14,080</td>
+                  <td id="tblReg" class="border border-slate-300 p-2 text-right">30,000</td>
+                  <td id="tblGst" class="border border-slate-300 p-2 text-right">3,67,200</td>
+                  <td id="tblLegal" class="border border-slate-300 p-2 text-right">15,000</td>
+                  <td id="tblTotal" class="border border-slate-300 p-2 text-right bg-amber-50 text-slate-950 font-extrabold">82,70,280</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Stage-Wise Construction Linked Payment Schedule -->
+        <div>
+          <p class="text-[11px] font-extrabold uppercase tracking-wider text-slate-800 mb-1.5">STAGE-WISE CONSTRUCTION LINKED PAYMENT PLAN</p>
+          <table class="w-full text-[11px] border border-slate-300 border-collapse">
+            <thead class="bg-slate-800 text-white">
+              <tr>
+                <th class="border border-slate-600 p-1 text-center w-10">NO.</th>
+                <th class="border border-slate-600 p-1 text-left">PAYMENT MILESTONE</th>
+                <th class="border border-slate-600 p-1 text-center w-20">%</th>
+                <th class="border border-slate-600 p-1 text-right w-28">AMOUNT (₹)</th>
+              </tr>
+            </thead>
+            <tbody id="csScheduleBody" class="divide-y divide-slate-200"></tbody>
+          </table>
+        </div>
+
+        <!-- Terms & Conditions matching PDF -->
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[10px] text-slate-700 space-y-0.5 leading-snug">
+          <p class="font-extrabold text-slate-900 uppercase mb-1">TERMS &amp; CONDITIONS / NOTES</p>
+          <p>1. Booking Amount: ₹1,00,000/- at the time of booking.</p>
+          <p>2. Government charges &amp; taxes are subject to change and applicable as per Government notifications at the time of registration.</p>
+          <p>3. TDS 1% on agreement value (applicable to agreement value ₹50 lakh &amp; above) to be paid by customer after agreement.</p>
+          <p>4. Agreement should be done within 30 days from the date of booking.</p>
+          <p>5. All Cheque / DD / RTGS / NEFT payments strictly in favour of <strong>"SHREENATH BHAVANA DEVELOPERS"</strong>.</p>
+          <p>6. In case of booking cancellation, administration charges will be ₹25,000/-.</p>
+          <p>7. Maintenance Charges: ₹50,000/- at the time of possession.</p>
+          <p>8. Bank Facility Approved By: <strong>HDFC, AXIS, ICICI, SBI</strong>.</p>
+          <p>9. Site: Survey No. 269/1, CTS No. 4440 &amp; 4441, Plot No. 49 &amp; 50, Bhoir Colony, Chinchwad, Pune - 411033 | Web: wer1group.in | Email: enquiry@wer1group.in | MahaRERA: PR1260002602876</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-6 pt-6 text-[11px] font-bold text-slate-700 text-center">
+          <div class="border-t border-slate-400 pt-1">Customer Name &amp; Signature</div>
+          <div class="border-t border-slate-400 pt-1">Sales Executive / Authorised Signatory</div>
         </div>
       </div>
     </div>
 
-    <!-- VIEW 4: LIVE WHATSAPP CHAT INBOX WITH QUICK REPLIES -->
-    <div id="chatView" class="hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
-      <div class="border-r border-slate-200 flex flex-col bg-slate-50">
-        <div class="p-3 bg-emerald-800 text-white font-semibold text-sm flex justify-between items-center">
-          <span>WhatsApp Conversations</span>
-          <button onclick="loadChats()" class="text-xs bg-emerald-700 px-2 py-1 rounded">Sync</button>
+    <!-- VIEW 5: OFFICIAL PAYMENT RECEIPT (CUSTOMER COPY + OFFICE COPY) -->
+    <div id="receiptView" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- Receipt Input Form -->
+      <div class="no-print lg:col-span-5 bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs h-fit">
+        <h2 class="text-base font-extrabold text-slate-900 border-b pb-2">🧾 Payment Receipt Generator</h2>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Receipt No.</label><input id="rcNo" oninput="renderReceipt()" type="text" value="AVS-2026-001" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Date</label><input id="rcDate" oninput="renderReceipt()" type="date" class="w-full border rounded-xl px-2.5 py-2" /></div>
         </div>
-        <div id="chatContacts" class="divide-y divide-slate-200 overflow-y-auto max-h-[65vh]"></div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold text-slate-600 mb-1">Select Flat (Auto-fill)</label>
+            <select id="rcFlatSelect" onchange="onRcFlatChange()" class="w-full border rounded-xl px-2.5 py-2 bg-white font-semibold"><option value="">-- Choose Flat --</option></select>
+          </div>
+          <div><label class="block font-bold text-slate-600 mb-1">Unit / Flat No.</label><input id="rcFlatNo" oninput="renderReceipt()" type="text" placeholder="e.g. 103" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Type / Config</label><input id="rcConfig" oninput="renderReceipt()" type="text" value="2 BHK (640 sq.ft)" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Mobile Number</label><input id="rcPhone" oninput="renderReceipt()" type="tel" placeholder="10-digit mobile" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        </div>
+        <div><label class="block font-bold text-slate-600 mb-1">Received With Thanks From (Mr. / Mrs. / Ms.)</label><input id="rcName" oninput="renderReceipt()" type="text" placeholder="Customer Full Name" class="w-full border rounded-xl px-2.5 py-2 font-semibold" /></div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Amount Received (₹)</label><input id="rcAmount" oninput="renderReceipt()" type="number" value="100000" class="w-full border border-emerald-400 bg-emerald-50/40 rounded-xl px-2.5 py-2 font-extrabold" /></div>
+          <div>
+            <label class="block font-bold text-slate-600 mb-1">Payment Mode</label>
+            <select id="rcMode" onchange="renderReceipt()" class="w-full border rounded-xl px-2.5 py-2 bg-white font-bold">
+              <option value="Cheque">Cheque</option>
+              <option value="DD">DD</option>
+              <option value="NEFT/RTGS">NEFT/RTGS</option>
+              <option value="UPI">UPI</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Cheque / UTR No. &amp; Date</label><input id="rcRef" oninput="renderReceipt()" type="text" placeholder="e.g. CHQ 452109 / 19-Dec-2026" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Bank &amp; Branch</label><input id="rcBank" oninput="renderReceipt()" type="text" placeholder="e.g. HDFC Bank, Chinchwad" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-600 mb-1">Towards / Payment Milestone</label>
+          <select id="rcMilestone" onchange="renderReceipt()" class="w-full border rounded-xl px-2.5 py-2 bg-white">
+            <option value="Booking Amount (10%)">Booking Amount (10%)</option>
+            <option value="Execution & Registration of Agreement for Sale (20%)">Execution &amp; Registration of Agreement for Sale (20%)</option>
+            <option value="Completion of Basement & Plinth (10%)">Completion of Basement &amp; Plinth (10%)</option>
+            <option value="Completion of 3rd Floor Slab (10%)">Completion of 3rd Floor Slab (10%)</option>
+            <option value="Completion of 6th Floor Slab (10%)">Completion of 6th Floor Slab (10%)</option>
+            <option value="Completion of 9th Floor Slab (10%)">Completion of 9th Floor Slab (10%)</option>
+            <option value="Completion of 12th Floor Slab (10%)">Completion of 12th Floor Slab (10%)</option>
+            <option value="Completion of Brick work & Plaster work (5%)">Completion of Brick work &amp; Plaster work (5%)</option>
+            <option value="Completion of Tiles work (5%)">Completion of Tiles work (5%)</option>
+            <option value="Completion of Sanitary, Lifts, Plumbing work (5%)">Completion of Sanitary, Lifts, Plumbing work (5%)</option>
+            <option value="At the time of Possession (5%)">At the time of Possession (5%)</option>
+            <option value="Token / Part Booking Amount">Token / Part Booking Amount</option>
+          </select>
+        </div>
+        <div class="flex flex-wrap gap-2 pt-2 border-t">
+          <button onclick="sendReceiptWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-3 rounded-xl">💬 Send Receipt on WhatsApp</button>
+          <button onclick="printSection('receipt')" class="bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold py-2.5 px-3 rounded-xl">🖨️ Print Customer + Office Copy</button>
+        </div>
       </div>
 
+      <!-- Printable Dual Receipt Area (Customer Copy + Cut Line + Office Copy) -->
+      <div id="receiptPrintArea" class="lg:col-span-7 bg-white p-4 rounded-2xl shadow-sm border border-slate-300 space-y-3">
+        <div id="rcCustomerCopy"></div>
+        <div class="border-t-2 border-dashed border-slate-500 my-2 relative text-center">
+          <span class="bg-white px-3 text-[10px] font-extrabold text-slate-600 uppercase tracking-widest -top-2.5 relative">✂️ CUT HERE — OFFICE COPY BELOW</span>
+        </div>
+        <div id="rcOfficeCopy"></div>
+      </div>
+    </div>
+
+    <!-- VIEW 6: LIVE WHATSAPP CHAT INBOX -->
+    <div id="chatView" class="hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
+      <div class="border-r border-slate-200 flex flex-col bg-slate-50">
+        <div class="p-3 bg-emerald-800 text-white font-semibold text-sm flex justify-between items-center"><span>WhatsApp Chats</span><button onclick="loadChats()" class="text-xs bg-emerald-700 px-2 py-1 rounded">Sync</button></div>
+        <div id="chatContacts" class="divide-y divide-slate-200 overflow-y-auto max-h-[65vh]"></div>
+      </div>
       <div class="md:col-span-2 flex flex-col bg-[#efeae2]">
-        <div id="chatHeader" class="p-3 bg-emerald-900 text-white flex justify-between items-center">
-          <div>
-            <p id="activeChatName" class="font-bold text-sm">Select a customer chat</p>
-            <p id="activeChatPhone" class="text-[11px] text-emerald-200">Live WhatsApp Cloud Inbox</p>
-          </div>
-          <button id="botToggleBtn" onclick="toggleBotForActive()" class="hidden text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950">
-            Bot: Active
-          </button>
+        <div class="p-3 bg-emerald-900 text-white flex justify-between items-center">
+          <div><p id="activeChatName" class="font-bold text-sm">Select a customer chat</p><p id="activeChatPhone" class="text-[11px] text-emerald-200">Live WhatsApp Cloud Inbox</p></div>
+          <button id="botToggleBtn" onclick="toggleBotForActive()" class="hidden text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950">Bot: Active</button>
         </div>
+        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[50vh]"><p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा.</p></div>
+        <div class="px-2.5 py-2 bg-slate-200/80 border-t flex gap-1.5 overflow-x-auto">
+          <button onclick="sendQuickBrochure()" class="shrink-0 bg-emerald-700 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-full">📄 Send Brochure</button>
+          <button onclick="sendQuickText('location')" class="shrink-0 bg-white border text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📍 Location</button>
+          <button onclick="sendQuickText('plans')" class="shrink-0 bg-white border text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📐 Floor Plans</button>
+          <button onclick="sendQuickText('visit')" class="shrink-0 bg-white border text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📅 Ask Visit</button>
+        </div>
+        <div class="p-2.5 bg-slate-100 border-t flex items-center gap-2">
+          <label class="cursor-pointer bg-slate-200 px-3 py-2 rounded-full text-base font-bold">📎<input id="chatFileInput" type="file" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx" class="hidden" onchange="sendChatMedia(this)" /></label>
+          <input id="chatReplyInput" onkeydown="if(event.key==='Enter') sendChatReply()" type="text" placeholder="Type message..." class="flex-1 rounded-full border px-4 py-2 text-sm" />
+          <button onclick="sendChatReply()" class="bg-emerald-600 text-white font-semibold text-sm px-4 py-2 rounded-full">Send ➤</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
-        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[50vh]">
-          <p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा किंवा लीड कार्डवरील 'Chat' बटण दाबा.</p>
+  <!-- Post-Call WhatsApp Popup Modal -->
+  <div id="postCallModal" class="hidden fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-2xl space-y-3 text-sm">
+      <div class="flex justify-between items-start border-b pb-2">
+        <div><p class="text-[10px] font-bold uppercase text-blue-600">📞 Post-Call Update &amp; WhatsApp Share</p><h3 id="pcName" class="text-lg font-extrabold text-slate-900">Contact</h3><p id="pcPhone" class="text-xs text-slate-500">+91</p></div>
+        <button onclick="closePostCallModal()" class="text-slate-400 font-bold text-lg">✕</button>
+      </div>
+      <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2">
+        <p class="text-xs font-bold text-emerald-900">Share AVISHA Details on WhatsApp (1-Click):</p>
+        <div class="flex flex-wrap gap-1.5">
+          <button onclick="sendPostCallWa('brochure')" class="bg-emerald-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg">📄 Brochure PDF</button>
+          <button onclick="sendPostCallWa('details')" class="bg-white border border-emerald-400 text-emerald-900 text-xs font-bold px-2.5 py-1.5 rounded-lg">🏠 Flat Details</button>
+          <button onclick="sendPostCallWa('location')" class="bg-white border border-emerald-400 text-emerald-900 text-xs font-bold px-2.5 py-1.5 rounded-lg">📍 Location</button>
+          <button onclick="sendPostCallWa('cp_reg')" class="bg-amber-100 border border-amber-400 text-amber-900 text-xs font-bold px-2.5 py-1.5 rounded-lg">🤝 CP Reg Link</button>
         </div>
-
-        <!-- 1-Click Quick Replies Bar -->
-        <div class="px-2.5 py-2 bg-slate-200/80 border-t border-slate-300 flex gap-1.5 overflow-x-auto">
-          <button onclick="sendQuickBrochure()" class="shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-full">📄 Send Brochure PDF</button>
-          <button onclick="sendQuickText('location')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📍 Site Location</button>
-          <button onclick="sendQuickText('plans')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📐 Floor Plans</button>
-          <button onclick="sendQuickText('visit')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📅 Ask Site Visit</button>
-          <button onclick="sendQuickText('price')" class="shrink-0 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold px-2.5 py-1.5 rounded-full">💰 Price &amp; Offers</button>
-        </div>
-
-        <div class="p-2.5 bg-slate-100 border-t border-slate-300 flex items-center gap-2">
-          <label class="cursor-pointer bg-slate-200 hover:bg-slate-300 text-slate-800 px-3 py-2 rounded-full text-base font-bold flex items-center justify-center" title="Attach PDF, Cost Sheet, or Photo">
-            📎
-            <input id="chatFileInput" type="file" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx" class="hidden" onchange="sendChatMedia(this)" />
-          </label>
-          <input id="chatReplyInput" onkeydown="if(event.key==='Enter') sendChatReply()" type="text"
-            placeholder="Type message or caption before attaching..."
-            class="flex-1 rounded-full border border-slate-300 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600" />
-          <button onclick="sendChatReply()" class="bg-emerald-600 text-white font-semibold text-sm px-4 py-2 rounded-full hover:bg-emerald-700">
-            Send ➤
-          </button>
-        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="block text-xs font-bold text-slate-600 mb-1">Call Outcome</label><select id="pcStatus" class="w-full border rounded-xl px-2.5 py-2 text-xs font-semibold"><option value="Interested">🔥 Interested</option><option value="Callback">📅 Callback</option><option value="Not Picked">📵 Not Picked</option><option value="Not Interested">❌ Not Interested</option></select></div>
+        <div><label class="block text-xs font-bold text-slate-600 mb-1">Next Follow-up</label><input id="pcNextDate" type="date" class="w-full border rounded-xl px-2.5 py-2 text-xs" /></div>
+      </div>
+      <textarea id="pcNotes" rows="2" placeholder="Call notes / remarks..." class="w-full border rounded-xl px-3 py-2 text-xs"></textarea>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closePostCallModal()" class="px-3 py-2 text-xs rounded-xl border font-semibold">Skip</button>
+        <button onclick="savePostCall()" class="px-4 py-2 text-xs rounded-xl bg-slate-900 text-amber-400 font-bold">Save Call Log ✓</button>
       </div>
     </div>
   </div>
 
   <!-- Add Lead Modal -->
   <div id="addModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl">
-      <h2 class="text-lg font-bold mb-3">Add New Walk-in / Call Lead</h2>
-      <div class="space-y-2.5 text-sm">
-        <input id="mName" type="text" placeholder="Customer Name" class="w-full border rounded-xl px-3 py-2" />
-        <input id="mPhone" type="tel" placeholder="Mobile Number (10 digits)" class="w-full border rounded-xl px-3 py-2" />
-        <div class="grid grid-cols-2 gap-2">
-          <select id="mReq" class="w-full border rounded-xl px-3 py-2">
-            <option value="2 BHK">2 BHK</option>
-            <option value="2.5 BHK">2.5 BHK</option>
-            <option value="3 BHK">3 BHK</option>
-            <option value="-">Not Decided</option>
-          </select>
-          <select id="mBudget" class="w-full border rounded-xl px-3 py-2">
-            <option value="-">Select Budget</option>
-            <option value="70L - 80L">70L - 80L</option>
-            <option value="80L - 1 Cr">80L - 1 Cr</option>
-            <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
-          </select>
-        </div>
-        <div class="grid grid-cols-2 gap-2">
-          <select id="mTemp" class="w-full border rounded-xl px-3 py-2">
-            <option value="Hot">🔥 Hot</option>
-            <option value="Warm" selected>🌤️ Warm</option>
-            <option value="Cold">❄️ Cold</option>
-          </select>
-          <select id="mSource" class="w-full border rounded-xl px-3 py-2">
-            <option value="Site Walk-in">Site Walk-in</option>
-            <option value="Phone Call">Phone Call</option>
-            <option value="Channel Partner">Channel Partner</option>
-            <option value="Reference">Reference</option>
-          </select>
-        </div>
-        <input id="mVisit" type="text" placeholder="Visit Date (e.g. 20 Dec 2026, 10 AM)" class="w-full border rounded-xl px-3 py-2" />
-        <input id="mNotes" type="text" placeholder="Notes / Remarks" class="w-full border rounded-xl px-3 py-2" />
+    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl space-y-2.5 text-sm">
+      <h2 class="text-lg font-bold">Add New Walk-in / Call Lead</h2>
+      <input id="mName" type="text" placeholder="Customer Name" class="w-full border rounded-xl px-3 py-2" />
+      <input id="mPhone" type="tel" placeholder="Mobile Number (10 digits)" class="w-full border rounded-xl px-3 py-2" />
+      <div class="grid grid-cols-2 gap-2">
+        <select id="mReq" class="border rounded-xl px-3 py-2"><option value="2 BHK">2 BHK</option><option value="2.5 BHK">2.5 BHK</option><option value="3 BHK">3 BHK</option></select>
+        <select id="mBudget" class="border rounded-xl px-3 py-2"><option value="-">Budget</option><option value="70L - 80L">70L - 80L</option><option value="80L - 1 Cr">80L - 1 Cr</option><option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option></select>
       </div>
-      <div class="flex justify-end gap-2 mt-4">
+      <div class="grid grid-cols-2 gap-2">
+        <select id="mTemp" class="border rounded-xl px-3 py-2"><option value="Hot">🔥 Hot</option><option value="Warm" selected>🌤️ Warm</option><option value="Cold">❄️ Cold</option></select>
+        <select id="mSource" class="border rounded-xl px-3 py-2"><option value="Site Walk-in">Site Walk-in</option><option value="Phone Call">Phone Call</option><option value="Channel Partner">Channel Partner</option></select>
+      </div>
+      <input id="mVisit" type="text" placeholder="Visit Date" class="w-full border rounded-xl px-3 py-2" />
+      <input id="mNotes" type="text" placeholder="Notes" class="w-full border rounded-xl px-3 py-2" />
+      <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeAddModal()" class="px-4 py-2 text-sm rounded-xl border">Cancel</button>
         <button onclick="saveNewLead()" class="px-4 py-2 text-sm rounded-xl bg-slate-900 text-white font-semibold">Save Lead</button>
       </div>
     </div>
   </div>
 
-  <!-- Edit Flat Inventory Modal -->
+  <!-- Edit Flat Modal -->
   <div id="invModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl">
-      <div class="flex justify-between items-start">
-        <div>
-          <h2 id="invModalTitle" class="text-lg font-bold mb-1">Flat Details</h2>
-          <p id="invModalSub" class="text-xs text-slate-500 mb-3">Config & Carpet Area</p>
+    <div class="bg-white rounded-2xl p-5 w-full max-w-md shadow-xl space-y-2.5 text-sm">
+      <div class="flex justify-between items-start gap-2">
+        <div><h2 id="invModalTitle" class="text-lg font-bold">Flat Details</h2><p id="invModalSub" class="text-xs text-slate-500"></p></div>
+        <div class="flex gap-1">
+          <button onclick="openCostSheetForEditingFlat()" class="bg-yellow-400 text-slate-950 font-bold text-[11px] px-2.5 py-1.5 rounded-xl">💰 Cost</button>
+          <button onclick="openReceiptForEditingFlat()" class="bg-rose-500 text-white font-bold text-[11px] px-2.5 py-1.5 rounded-xl">🧾 Receipt</button>
         </div>
-        <button onclick="openCostSheetForEditingFlat()" class="bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl">💰 Cost Sheet</button>
       </div>
-      <div class="space-y-2.5 text-sm">
-        <label class="block text-xs font-bold text-slate-600">Status</label>
-        <select id="iStatus" class="w-full border rounded-xl px-3 py-2 font-semibold">
-          <option value="Available">✅ Available</option>
-          <option value="Hold">⏳ Hold</option>
-          <option value="Booked">🔒 Booked / Sold</option>
-        </select>
-        <input id="iBuyerName" type="text" placeholder="Buyer Name" class="w-full border rounded-xl px-3 py-2" />
-        <input id="iBuyerPhone" type="tel" placeholder="Buyer Mobile Number" class="w-full border rounded-xl px-3 py-2" />
-        <div class="grid grid-cols-2 gap-2">
-          <input id="iBookDate" type="text" placeholder="Booking Date" class="w-full border rounded-xl px-3 py-2" />
-          <input id="iPriceToken" type="text" placeholder="Total Price / Token (₹)" class="w-full border rounded-xl px-3 py-2" />
-        </div>
-        <textarea id="iNotes" rows="2" placeholder="Notes / Payment details..." class="w-full border rounded-xl px-3 py-2"></textarea>
+      <select id="iStatus" class="w-full border rounded-xl px-3 py-2 font-semibold"><option value="Available">✅ Available</option><option value="Hold">⏳ Hold</option><option value="Booked">🔒 Booked</option></select>
+      <input id="iBuyerName" type="text" placeholder="Buyer Name" class="w-full border rounded-xl px-3 py-2" />
+      <input id="iBuyerPhone" type="tel" placeholder="Buyer Mobile" class="w-full border rounded-xl px-3 py-2" />
+      <div class="grid grid-cols-2 gap-2">
+        <input id="iBookDate" type="text" placeholder="Booking Date" class="border rounded-xl px-3 py-2" />
+        <input id="iPriceToken" type="text" placeholder="Price / Token" class="border rounded-xl px-3 py-2" />
       </div>
-      <div class="flex justify-end gap-2 mt-4">
+      <textarea id="iNotes" rows="2" placeholder="Notes..." class="w-full border rounded-xl px-3 py-2"></textarea>
+      <div class="flex justify-end gap-2 pt-2">
         <button onclick="closeInvModal()" class="px-4 py-2 text-sm rounded-xl border">Cancel</button>
-        <button onclick="saveFlatDetails()" class="px-4 py-2 text-sm rounded-xl bg-slate-900 text-white font-semibold">Save to Sheet</button>
+        <button onclick="saveFlatDetails()" class="px-4 py-2 text-sm rounded-xl bg-slate-900 text-white font-semibold">Save</button>
       </div>
     </div>
   </div>
 
 <script>
   let crmPwd = localStorage.getItem("avisha_crm_pwd") || "";
-  let allLeads = [];
-  let allInventory = [];
-  let invCarpetFilter = "ALL";
-  let editingFlatRow = null;
-  let allChats = [];
-  let activeChatPhone = "";
-  let lastKnownSeq = null;
-  let toastPhone = "";
-  let toastName = "";
-  let charts = {};
+  let allLeads = [], allInventory = [], allCalling = [], parsedBulk = [];
+  let invCarpetFilter = "ALL", editingFlatRow = null, allChats = [], activeChatPhone = "";
+  let activeCallItem = null, toastPhone = "", toastName = "", charts = {};
+
+  const PAYMENT_MILESTONES = [
+    [1, "At the time of Booking", 10],
+    [2, "On Execution & Registration of Agreement for Sale", 20],
+    [3, "Completion of Basement & Plinth", 10],
+    [4, "Completion of 3rd floor Slab", 10],
+    [5, "Completion of 6th floor Slab", 10],
+    [6, "Completion of 9th floor Slab", 10],
+    [7, "Completion of 12th floor Slab", 10],
+    [8, "Completion of Brick work & Plaster work", 5],
+    [9, "Completion of Tiles work", 5],
+    [10, "Completion of Sanitary, Lifts, Plumbing work", 5],
+    [11, "At the time of Possession", 5]
+  ];
+
+  document.getElementById("rcDate").valueAsDate = new Date();
+  document.getElementById("outCsDate").innerText = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
   if (crmPwd) verifyAndStart(crmPwd);
-
-  function fmtINR(n) {
-    return "₹" + Math.round(Number(n) || 0).toLocaleString("en-IN");
-  }
-
-  function downloadCSV(filename, headers, rows) {
-    const csvLines = [headers.join(",")];
-    rows.forEach(r => {
-      const escaped = r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`);
-      csvLines.push(escaped.join(","));
-    });
-    const blob = new Blob([csvLines.join("\\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  }
-
-  function exportLeadsCSV() {
-    if (!allLeads.length) return alert("No leads to export.");
-    const headers = ["Row", "Date", "Name", "Phone", "Requirement", "Budget", "Source", "Visit Date", "Status", "Temperature", "Notes"];
-    const rows = allLeads.map(l => [l.row, l.date, l.name, l.phone, l.requirement, l.budget, l.source, l.visit_date, l.status, l.temperature, l.notes]);
-    downloadCSV("Avisha_Leads_Export.csv", headers, rows);
-  }
-
-  async function exportInventoryCSV() {
-    if (!allInventory.length) await loadInventory();
-    if (!allInventory.length) return alert("No inventory data to export.");
-    const headers = ["Floor", "Flat No", "Config", "Carpet (sq.ft)", "Status", "Buyer Name", "Buyer Phone", "Booking Date", "Price/Token", "Notes"];
-    const rows = allInventory.map(f => [f.floor, f.flat_no, f.config, f.carpet, f.status, f.buyer_name, f.buyer_phone, f.booking_date, f.price_token, f.notes]);
-    downloadCSV("Avisha_Inventory_Export.csv", headers, rows);
-  }
-
-  async function sendDailyReport() {
-    if (!confirm("Send Daily Summary Report to all 3 partner WhatsApp numbers now?")) return;
-    const res = await fetch(`/api/daily-report?pwd=${encodeURIComponent(crmPwd)}`);
-    const data = await res.json();
-    if (data.status === "sent") alert(`✅ Daily Summary Report sent to ${data.sent_count} WhatsApp number(s)!`);
-    else alert("Report generated (set DAILY_REPORT_PHONES in Render to receive on WhatsApp):\\n\\n" + (data.report || ""));
-  }
-
-  async function sendReminder(phone, name, visitDate) {
-    if (!confirm(`Send Site Visit Reminder / Follow-up to ${name} (+${phone})?`)) return;
-    const res = await fetch("/api/leads/remind", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone, name, visit_date: visitDate })
-    });
-    if (res.status === 200) {
-      alert(`✅ Reminder sent to ${name}!`);
-      loadChats();
-    } else {
-      alert("Failed to send reminder.");
-    }
-  }
-
-  function playAlertBeep() {
-    try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.12);
-      gain.gain.setValueAtTime(0.25, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.35);
-    } catch (e) {}
-  }
-
-  function enableNotifications() {
-    playAlertBeep();
-    if ("Notification" in window) {
-      Notification.requestPermission().then(perm => {
-        const btn = document.getElementById("notifBtn");
-        if (perm === "granted") {
-          btn.innerText = "🔔 ON";
-          btn.classList.replace("bg-indigo-600", "bg-emerald-700");
-        }
-      });
-    }
-  }
-
-  function triggerIncomingAlert(chatObj, msgText) {
-    playAlertBeep();
-    toastPhone = chatObj.phone;
-    toastName = chatObj.name || chatObj.phone;
-    document.getElementById("toastTitle").innerText = `${toastName} (+${toastPhone})`;
-    document.getElementById("toastBody").innerText = msgText;
-    const banner = document.getElementById("toastBanner");
-    banner.classList.remove("hidden");
-    setTimeout(() => banner.classList.add("hidden"), 8000);
-    if ("Notification" in window && Notification.permission === "granted") {
-      new Notification(`New WhatsApp: ${toastName}`, { body: msgText, icon: "/icon.jpeg" });
-    }
-  }
-
-  function openToastChat() {
-    document.getElementById("toastBanner").classList.add("hidden");
-    if (toastPhone) openLeadChat(toastPhone, toastName);
-  }
-
+  function fmtNum(n) { return Math.round(Number(n) || 0).toLocaleString("en-IN"); }
+  function fmtINR(n) { return "₹" + fmtNum(n); }
   function login() { verifyAndStart(document.getElementById("pwdInput").value.trim()); }
 
-  function formatIstDate(raw) {
-    if (!raw) return "";
-    const s = String(raw);
-    if (s.includes("GMT") || s.includes("Standard Time")) {
-      const d = new Date(s);
-      if (!isNaN(d.getTime())) {
-        if (s.includes("00:00:00")) {
-          return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" });
-        }
-        return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
-      }
+  function numberToIndianWords(num) {
+    num = Math.round(Number(num) || 0);
+    if (num === 0) return "Zero Rupees Only";
+    const a = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+    const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+    function twoDigit(n) { return n < 20 ? a[n] : (b[Math.floor(n / 10)] + (n % 10 ? " " + a[n % 10] : "")); }
+    function threeDigit(n) {
+      let str = "";
+      if (Math.floor(n / 100) > 0) { str += a[Math.floor(n / 100)] + " Hundred"; n %= 100; if (n > 0) str += " "; }
+      if (n > 0) str += twoDigit(n);
+      return str;
     }
-    return s;
+    let res = "";
+    const crore = Math.floor(num / 10000000); num %= 10000000;
+    const lakh = Math.floor(num / 100000); num %= 100000;
+    const thousand = Math.floor(num / 1000); num %= 1000;
+    if (crore > 0) res += threeDigit(crore) + " Crore ";
+    if (lakh > 0) res += twoDigit(lakh) + " Lakh ";
+    if (thousand > 0) res += twoDigit(thousand) + " Thousand ";
+    if (num > 0) res += threeDigit(num);
+    return res.trim() + " Rupees Only";
+  }
+
+  function printSection(mode) {
+    document.body.classList.remove("print-costsheet", "print-receipt");
+    document.body.classList.add(mode === "receipt" ? "print-receipt" : "print-costsheet");
+    window.print();
   }
 
   function normalizeLead(l) {
-    return {
-      ...l,
-      date: formatIstDate(l.date),
-      visit_date: formatIstDate(l.visit_date),
-      row: l.row_index || l.row || l.id,
-      status: l.lead_status || l.status || "New Lead",
-      temperature: l.temperature || "Warm",
-      budget: (l.budget && l.budget !== "0") ? l.budget : "-",
-      source: l.campaign || l.platform || l.source || "Direct"
-    };
+    return { ...l, row: l.row_index || l.row || l.id, status: l.lead_status || l.status || "New Lead", temperature: l.temperature || "Warm", budget: (l.budget && l.budget !== "0") ? l.budget : "-", source: l.campaign || l.platform || l.source || "Direct" };
   }
 
   async function verifyAndStart(pwd) {
     const res = await fetch(`/api/leads?pwd=${encodeURIComponent(pwd)}`);
     if (res.status === 200) {
-      crmPwd = pwd;
-      localStorage.setItem("avisha_crm_pwd", pwd);
+      crmPwd = pwd; localStorage.setItem("avisha_crm_pwd", pwd);
       document.getElementById("loginBox").classList.add("hidden");
       document.getElementById("crmApp").classList.remove("hidden");
-      const data = await res.json();
-      allLeads = (data.leads || []).map(normalizeLead).sort((a, b) => (a.row || 9999) - (b.row || 9999));
-      updateStatsAndCharts();
-      renderLeads();
-      loadChats();
-      calcCostSheet();
+      allLeads = ((await res.json()).leads || []).map(normalizeLead);
+      updateStatsAndCharts(); renderLeads(); loadChats(); loadCallingList(); loadInventory(); calcCostSheet(); renderReceipt();
       setInterval(loadChats, 5000);
-    } else {
-      document.getElementById("loginErr").classList.remove("hidden");
-    }
+    } else document.getElementById("loginErr").classList.remove("hidden");
   }
 
-  async function refreshAll() {
-    await loadLeads();
-    await loadInventory();
-    await loadChats();
-  }
-
+  async function refreshAll() { await loadLeads(); await loadCallingList(); await loadInventory(); await loadChats(); }
   async function loadLeads() {
     const res = await fetch(`/api/leads?pwd=${encodeURIComponent(crmPwd)}`);
-    if (res.status === 200) {
-      const data = await res.json();
-      allLeads = (data.leads || []).map(normalizeLead).sort((a, b) => (a.row || 9999) - (b.row || 9999));
-      updateStatsAndCharts();
-      renderLeads();
-    }
+    if (res.status === 200) { allLeads = ((await res.json()).leads || []).map(normalizeLead); updateStatsAndCharts(); renderLeads(); }
   }
 
   function switchTab(tab) {
-    document.getElementById("leadsView").classList.add("hidden");
-    document.getElementById("inventoryView").classList.add("hidden");
-    document.getElementById("costsheetView").classList.add("hidden");
-    document.getElementById("chatView").classList.add("hidden");
-    if (tab === "inventory") {
-      document.getElementById("inventoryView").classList.remove("hidden");
-      loadInventory();
-    } else if (tab === "costsheet") {
-      document.getElementById("costsheetView").classList.remove("hidden");
-      if (!allInventory.length) loadInventory();
-      else populateCostSheetDropdown();
-      calcCostSheet();
-    } else if (tab === "chat") {
-      document.getElementById("chatView").classList.remove("hidden");
-      loadChats();
-    } else {
-      document.getElementById("leadsView").classList.remove("hidden");
-    }
+    ["leadsView", "callingView", "inventoryView", "costsheetView", "receiptView", "chatView"].forEach(id => document.getElementById(id).classList.add("hidden"));
+    if (tab === "calling") { document.getElementById("callingView").classList.remove("hidden"); loadCallingList(); }
+    else if (tab === "inventory") { document.getElementById("inventoryView").classList.remove("hidden"); loadInventory(); }
+    else if (tab === "costsheet") { document.getElementById("costsheetView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); calcCostSheet(); }
+    else if (tab === "receipt") { document.getElementById("receiptView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); renderReceipt(); }
+    else if (tab === "chat") { document.getElementById("chatView").classList.remove("hidden"); loadChats(); }
+    else document.getElementById("leadsView").classList.remove("hidden");
   }
 
-  async function loadInventory() {
-    if (!crmPwd) return;
-    const res = await fetch(`/api/inventory?pwd=${encodeURIComponent(crmPwd)}`);
-    if (res.status === 200) {
-      const data = await res.json();
-      allInventory = data.inventory || [];
-      renderInventory();
-      populateCostSheetDropdown();
-    }
+  // --- COST SHEET (MATCHING AVISHA COST SHEET PDF) ---
+  function populateFlatDropdowns() {
+    const opts = `<option value="">-- Choose Flat --</option>` + allInventory.map(f => `<option value="${f.flat_no}">Flat ${f.flat_no} (${f.config} • ${f.carpet} sq.ft • ${f.status})</option>`).join("");
+    ["csFlatSelect", "rcFlatSelect"].forEach(id => {
+      const sel = document.getElementById(id);
+      const cur = sel.value; sel.innerHTML = opts; if (cur) sel.value = cur;
+    });
   }
 
-  function populateCostSheetDropdown() {
-    const sel = document.getElementById("csFlatSelect");
-    const cur = sel.value;
-    sel.innerHTML = `<option value="">-- Choose Flat --</option>` + allInventory.map(f =>
-      `<option value="${f.flat_no}">Flat ${f.flat_no} (${f.floor} • ${f.config} • ${f.carpet} sq.ft • ${f.status})</option>`
-    ).join("");
-    if (cur) sel.value = cur;
+  function applyCsPreset() {
+    const v = document.getElementById("csPreset").value;
+    if (!v) return;
+    const [fno, cfg, area] = v.split("|");
+    document.getElementById("csFlatNo").value = fno;
+    document.getElementById("csConfig").value = cfg;
+    document.getElementById("csCarpet").value = area;
+    document.getElementById("csRate").value = 11475;
+    document.getElementById("csFloorRise").value = 0;
+    calcCostSheet();
   }
 
   function onCsFlatChange() {
-    const fno = document.getElementById("csFlatSelect").value;
-    const flat = allInventory.find(f => String(f.flat_no) === String(fno));
+    const flat = allInventory.find(f => String(f.flat_no) === String(document.getElementById("csFlatSelect").value));
     if (!flat) return;
+    document.getElementById("csFlatNo").value = flat.flat_no;
     document.getElementById("csConfig").value = flat.config || "2 BHK";
     document.getElementById("csCarpet").value = parseInt(flat.carpet) || 640;
-    document.getElementById("csFloor").value = parseInt(flat.floor) || 1;
     if (flat.buyer_name) document.getElementById("csCustName").value = flat.buyer_name;
     if (flat.buyer_phone) document.getElementById("csCustPhone").value = flat.buyer_phone;
     calcCostSheet();
@@ -1836,203 +1576,253 @@ async def crm_dashboard():
 
   function openCostSheetForEditingFlat() {
     const flat = allInventory.find(f => f.row_index === editingFlatRow);
-    closeInvModal();
-    switchTab("costsheet");
-    if (flat) {
-      document.getElementById("csFlatSelect").value = flat.flat_no;
-      onCsFlatChange();
-    }
+    closeInvModal(); switchTab("costsheet");
+    if (flat) { document.getElementById("csFlatSelect").value = flat.flat_no; onCsFlatChange(); }
   }
 
   function calcCostSheet() {
     const client = document.getElementById("csCustName").value.trim() || "Valued Customer";
-    const flatNo = document.getElementById("csFlatSelect").value || "-";
-    const config = document.getElementById("csConfig").value.trim() || "2 BHK";
+    const flatNo = document.getElementById("csFlatNo").value.trim() || "-";
+    const cfg = document.getElementById("csConfig").value.trim() || "2 BHK";
     const carpet = Number(document.getElementById("csCarpet").value) || 0;
-    const floor = Math.max(1, Number(document.getElementById("csFloor").value) || 1);
-    const rate = Number(document.getElementById("csRate").value) || 0;
-    const floorRiseRate = Number(document.getElementById("csFloorRise").value) || 0;
-    const infra = Number(document.getElementById("csInfra").value) || 0;
-    const gstPct = Number(document.getElementById("csGstPct").value) || 0;
+    const rate = Number(document.getElementById("csRate").value) || 11475;
+    const fr = Number(document.getElementById("csFloorRise").value) || 0;
     const stampPct = Number(document.getElementById("csStampPct").value) || 0;
     const reg = Number(document.getElementById("csReg").value) || 0;
-    const maintRate = Number(document.getElementById("csMaintRate").value) || 0;
-    const maintMonths = Number(document.getElementById("csMaintMonths").value) || 0;
+    const gstPct = Number(document.getElementById("csGstPct").value) || 0;
+    const legal = Number(document.getElementById("csLegal").value) || 0;
 
-    const basic = carpet * rate;
-    const floorRise = (floor > 1) ? (floor - 1) * floorRiseRate * carpet : 0;
-    const agreement = basic + floorRise + infra;
-    const gst = agreement * (gstPct / 100);
-    const stamp = agreement * (stampPct / 100);
-    const maintBase = carpet * maintRate * maintMonths;
-    const maintTotal = maintBase * 1.18;
-    const grandTotal = agreement + gst + stamp + reg + maintTotal;
+    const agVal = Math.round(carpet * rate + fr);
+    const stamp = Math.round(agVal * (stampPct / 100));
+    const gst = Math.round(agVal * (gstPct / 100));
+    const total = agVal + stamp + reg + gst + legal;
 
     document.getElementById("outClient").innerText = client;
     document.getElementById("outFlat").innerText = flatNo;
-    document.getElementById("outConfig").innerText = config;
-    document.getElementById("outCarpet").innerText = carpet;
-    document.getElementById("outBasic").innerText = fmtINR(basic);
-    document.getElementById("outFloorRise").innerText = fmtINR(floorRise);
-    document.getElementById("outInfra").innerText = fmtINR(infra);
-    document.getElementById("outAgreement").innerText = fmtINR(agreement);
-    document.getElementById("outGstLabel").innerText = gstPct;
-    document.getElementById("outGst").innerText = fmtINR(gst);
-    document.getElementById("outStampLabel").innerText = stampPct;
-    document.getElementById("outStamp").innerText = fmtINR(stamp);
-    document.getElementById("outReg").innerText = fmtINR(reg);
-    document.getElementById("outMaint").innerText = fmtINR(maintTotal);
-    document.getElementById("outGrandTotal").innerText = fmtINR(grandTotal);
+    document.getElementById("outStampLbl").innerText = stampPct;
+    document.getElementById("outGstLbl").innerText = gstPct;
+    document.getElementById("tblFlat").innerText = flatNo;
+    document.getElementById("tblType").innerText = cfg;
+    document.getElementById("tblCarpet").innerText = carpet;
+    document.getElementById("tblAgVal").innerText = fmtNum(agVal);
+    document.getElementById("tblStamp").innerText = fmtNum(stamp);
+    document.getElementById("tblReg").innerText = fmtNum(reg);
+    document.getElementById("tblGst").innerText = fmtNum(gst);
+    document.getElementById("tblLegal").innerText = fmtNum(legal);
+    document.getElementById("tblTotal").innerText = fmtNum(total);
 
-    return `🏠 *AVISHA RESIDENCES — COST SHEET*\n_(Shreenath Bhavana Developers • WER1 Group)_\n\n👤 *Client:* ${client}\n🏢 *Flat No:* ${flatNo} (${config} • ${carpet} sq.ft Carpet)\n\n• Basic Cost: ${fmtINR(basic)}\n• Floor Rise: ${fmtINR(floorRise)}\n• Infra & Parking: ${fmtINR(infra)}\n• *Agreement Value:* ${fmtINR(agreement)}\n• GST (${gstPct}%): ${fmtINR(gst)}\n• Stamp Duty (${stampPct}%): ${fmtINR(stamp)}\n• Registration: ${fmtINR(reg)}\n• Maintenance (${maintMonths}m + 18% GST): ${fmtINR(maintTotal)}\n\n💰 *ALL-INCLUSIVE TOTAL: ${fmtINR(grandTotal)}*\n\n📍 Bhoir Colony, Chinchwad, Pune\n📜 MahaRERA: PR1260002602876`;
+    document.getElementById("csScheduleBody").innerHTML = PAYMENT_MILESTONES.map(([no, desc, pct]) => `
+      <tr>
+        <td class="border border-slate-300 p-1 text-center font-semibold">${no}</td>
+        <td class="border border-slate-300 p-1">${desc}</td>
+        <td class="border border-slate-300 p-1 text-center font-bold">${pct}%</td>
+        <td class="border border-slate-300 p-1 text-right font-semibold">${fmtINR(agVal * pct / 100)}</td>
+      </tr>`).join("") + `
+      <tr class="bg-slate-900 text-amber-300 font-extrabold">
+        <td colspan="2" class="border border-slate-700 p-1.5 text-right">TOTAL AGREEMENT VALUE</td>
+        <td class="border border-slate-700 p-1.5 text-center">100%</td>
+        <td class="border border-slate-700 p-1.5 text-right">${fmtINR(agVal)}</td>
+      </tr>`;
+
+    return `🏠 *AVISHA — FLAT COST SHEET*\\n_(Project by Shreenath Bhavana Developers • WER1 Group)_\\n\\n👤 *Client:* ${client}\\n🏢 *Flat No:* ${flatNo} | *Type:* ${cfg} | *Carpet:* ${carpet} sq.ft\\n\\n• Agreement Value: ${fmtINR(agVal)}\\n• Stamp Duty (${stampPct}%): ${fmtINR(stamp)}\\n• Registration Charges: ${fmtINR(reg)}\\n• GST (${gstPct}%): ${fmtINR(gst)}\\n• Legal Charges: ${fmtINR(legal)}\\n💰 *TOTAL COST: ${fmtINR(total)}*\\n\\n📌 *Terms:* Booking ₹1,00,000/- | Maintenance ₹50,000/- at possession | TDS 1% applicable above ₹50L | Approved Banks: HDFC, AXIS, ICICI, SBI.\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876\\n📞 Enquiry: 9130109252 / 8975462525`;
   }
 
-  function copyCostSheetText() {
-    const txt = calcCostSheet();
-    navigator.clipboard.writeText(txt).then(() => alert("✅ Cost Sheet copied to clipboard!"));
-  }
-
+  function copyCostSheetText() { navigator.clipboard.writeText(calcCostSheet()).then(() => alert("✅ Cost Sheet copied!")); }
   async function sendCostSheetWhatsApp() {
     const phone = document.getElementById("csCustPhone").value.replace(/\\D/g, "");
-    if (phone.length < 10) return alert("Please enter a valid 10-digit Customer WhatsApp number.");
-    const txt = calcCostSheet();
-    if (!confirm(`Send this Cost Sheet to +${phone} on WhatsApp?`)) return;
-    const res = await fetch("/api/chats/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("csCustName").value.trim() || "Client", message: txt })
-    });
-    if (res.status === 200) {
-      alert("✅ Cost Sheet sent on WhatsApp!");
-      loadChats();
-    } else {
-      alert("Failed to send Cost Sheet.");
-    }
+    if (phone.length < 10) return alert("Enter valid 10-digit Customer WhatsApp number.");
+    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("csCustName").value || "Client", message: calcCostSheet() }) });
+    alert("✅ Official Cost Sheet sent on WhatsApp!");
   }
 
-  function setInvFilter(carpet) {
-    invCarpetFilter = carpet;
-    document.querySelectorAll(".inv-f-btn").forEach(b => {
-      b.classList.remove("bg-slate-900", "text-white");
-      b.classList.add("bg-slate-100", "text-slate-800");
-    });
-    event.target.classList.remove("bg-slate-100", "text-slate-800");
-    event.target.classList.add("bg-slate-900", "text-white");
-    renderInventory();
+  // --- PAYMENT RECEIPT (MATCHING AVISHA PAYMENT RECEIPT PDF) ---
+  function onRcFlatChange() {
+    const flat = allInventory.find(f => String(f.flat_no) === String(document.getElementById("rcFlatSelect").value));
+    if (!flat) return;
+    document.getElementById("rcFlatNo").value = flat.flat_no;
+    document.getElementById("rcConfig").value = `${flat.config} (${flat.carpet} sq.ft)`;
+    if (flat.buyer_name) document.getElementById("rcName").value = flat.buyer_name;
+    if (flat.buyer_phone) document.getElementById("rcPhone").value = flat.buyer_phone;
+    renderReceipt();
   }
 
-  function updateInventoryCharts() {
-    const avail = allInventory.filter(f => f.status === "Available").length;
-    const hold = allInventory.filter(f => f.status === "Hold").length;
-    const booked = allInventory.filter(f => f.status === "Booked").length;
-
-    renderDonut("invStatusChart", ["Available", "Hold", "Booked"], [avail, hold, booked], ["#10b981", "#f59e0b", "#f43f5e"]);
-
-    const configGroups = [
-      { label: "2 BHK (619)", match: f => String(f.carpet || "").includes("619") },
-      { label: "2 BHK (640)", match: f => String(f.carpet || "").includes("640") },
-      { label: "2.5 BHK (805)", match: f => String(f.carpet || "").includes("805") },
-      { label: "3 BHK (983)", match: f => String(f.carpet || "").includes("983") }
-    ];
-    const configs = configGroups.map(g => g.label);
-    const cAvail = configGroups.map(g => allInventory.filter(f => g.match(f) && f.status === "Available").length);
-    const cHold = configGroups.map(g => allInventory.filter(f => g.match(f) && f.status === "Hold").length);
-    const cBooked = configGroups.map(g => allInventory.filter(f => g.match(f) && f.status === "Booked").length);
-    const ctx = document.getElementById("invConfigChart").getContext("2d");
-    if (charts["invConfigChart"]) charts["invConfigChart"].destroy();
-    charts["invConfigChart"] = new Chart(ctx, {
-      type: "bar",
-      data: {
-        labels: configs,
-        datasets: [
-          { label: "Available", data: cAvail, backgroundColor: "#10b981" },
-          { label: "Hold", data: cHold, backgroundColor: "#f59e0b" },
-          { label: "Booked", data: cBooked, backgroundColor: "#f43f5e" }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, ticks: { stepSize: 4 } } },
-        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } }
-      }
-    });
+  function openReceiptForEditingFlat() {
+    const flat = allInventory.find(f => f.row_index === editingFlatRow);
+    closeInvModal(); switchTab("receipt");
+    if (flat) { document.getElementById("rcFlatSelect").value = flat.flat_no; onRcFlatChange(); }
   }
 
+  function buildReceiptCard(copyLabel) {
+    const rcNo = document.getElementById("rcNo").value.trim() || "-";
+    const rawDate = document.getElementById("rcDate").value;
+    const rcDate = rawDate ? new Date(rawDate).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "-";
+    const flatNo = document.getElementById("rcFlatNo").value.trim() || "-";
+    const cfg = document.getElementById("rcConfig").value.trim() || "-";
+    const name = document.getElementById("rcName").value.trim() || "___________________________";
+    const phone = document.getElementById("rcPhone").value.trim() || "-";
+    const amt = Number(document.getElementById("rcAmount").value) || 0;
+    const words = numberToIndianWords(amt);
+    const mode = document.getElementById("rcMode").value;
+    const ref = document.getElementById("rcRef").value.trim() || "-";
+    const bank = document.getElementById("rcBank").value.trim() || "-";
+    const milestone = document.getElementById("rcMilestone").value;
+    const chk = m => (mode === m ? "☑" : "☐");
+
+    return `
+      <div class="border-2 border-slate-900 rounded-xl p-3.5 text-[11px] bg-white">
+        <div class="flex items-center justify-between border-b-2 border-amber-500 pb-2 mb-2">
+          <div class="flex items-center gap-2.5">
+            <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-10 h-10 rounded-lg object-contain border" />
+            <div>
+              <p class="text-base font-extrabold text-slate-900 leading-tight">AVISHA <span class="text-xs font-bold text-amber-600">— PAYMENT RECEIPT</span></p>
+              <p class="text-[9px] font-bold text-slate-600">PROJECT BY: SHREENATH BHAVANA DEVELOPERS • WER1 GROUP</p>
+              <p class="text-[9px] text-slate-500">ENQUIRY: 9130109252 / 8975462525 | GSTIN: 27AFQFS0784L1Z6</p>
+            </div>
+          </div>
+          <span class="bg-slate-900 text-amber-400 text-[10px] font-extrabold px-2.5 py-1 rounded uppercase">${copyLabel}</span>
+        </div>
+
+        <div class="grid grid-cols-4 gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2 mb-2 text-[10px]">
+          <div><span class="text-slate-500 block">RECEIPT NO.</span><strong class="text-slate-900">${rcNo}</strong></div>
+          <div><span class="text-slate-500 block">DATE</span><strong class="text-slate-900">${rcDate}</strong></div>
+          <div><span class="text-slate-500 block">UNIT / FLAT NO.</span><strong class="text-slate-900">${flatNo}</strong></div>
+          <div><span class="text-slate-500 block">TYPE / CONFIG</span><strong class="text-slate-900">${cfg}</strong></div>
+        </div>
+
+        <div class="space-y-1.5 text-[11px]">
+          <div class="flex justify-between border-b border-slate-200 pb-1">
+            <span><strong class="text-slate-600">RECEIVED WITH THANKS FROM:</strong> <span class="font-extrabold text-slate-900">${name}</span></span>
+            <span><strong class="text-slate-600">MOBILE:</strong> <strong>${phone}</strong></span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 border-b border-slate-200 pb-1">
+            <div><strong class="text-slate-600">AMOUNT (₹):</strong> <span class="text-sm font-extrabold text-slate-900">${fmtINR(amt)}/-</span></div>
+            <div class="col-span-2"><strong class="text-slate-600">IN WORDS:</strong> <span class="font-bold italic">${words}</span></div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between border-b border-slate-200 pb-1 gap-2">
+            <span><strong class="text-slate-600">PAYMENT MODE:</strong> &nbsp; ${chk("Cheque")} Cheque &nbsp; ${chk("DD")} DD &nbsp; ${chk("NEFT/RTGS")} NEFT/RTGS &nbsp; ${chk("UPI")} UPI</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 border-b border-slate-200 pb-1">
+            <div><strong class="text-slate-600">CHEQUE / UTR NO. &amp; DATE:</strong> <strong>${ref}</strong></div>
+            <div><strong class="text-slate-600">BANK &amp; BRANCH:</strong> <strong>${bank}</strong></div>
+          </div>
+          <div class="border-b border-slate-200 pb-1">
+            <strong class="text-slate-600">TOWARDS / PAYMENT MILESTONE:</strong> <strong class="text-slate-900">${milestone}</strong>
+          </div>
+        </div>
+
+        <p class="text-[9px] text-slate-500 mt-2 leading-tight">
+          <strong>Note:</strong> Subject to realisation of Cheque/DD/Online Transfer. All payments strictly in favour of <strong>"SHREENATH BHAVANA DEVELOPERS"</strong>. Site: Survey No. 269/1, CTS No. 4440 &amp; 4441, Plot No. 49 &amp; 50, Bhoir Colony, Chinchwad, Pune - 411033. MahaRERA: PR1260002602876.
+        </p>
+
+        <div class="grid grid-cols-3 gap-3 mt-5 pt-2 text-[10px] text-center font-bold text-slate-700 items-end">
+          <div class="border-t border-slate-400 pt-1">Payer / Customer Signature</div>
+          <div class="border border-dashed border-slate-400 py-2 text-[9px] text-slate-400 rounded">Affix Revenue Stamp (If Req.)</div>
+          <div class="border-t border-slate-400 pt-1">For SHREENATH BHAVANA DEVELOPERS</div>
+        </div>
+      </div>`;
+  }
+
+  function renderReceipt() {
+    document.getElementById("rcCustomerCopy").innerHTML = buildReceiptCard("CUSTOMER COPY");
+    document.getElementById("rcOfficeCopy").innerHTML = buildReceiptCard("OFFICE COPY");
+  }
+
+  async function sendReceiptWhatsApp() {
+    const phone = document.getElementById("rcPhone").value.replace(/\\D/g, "");
+    if (phone.length < 10) return alert("Enter valid 10-digit Customer Mobile Number.");
+    const amt = Number(document.getElementById("rcAmount").value) || 0;
+    const msg = `🧾 *AVISHA — OFFICIAL PAYMENT RECEIPT (CUSTOMER COPY)*\\n_Shreenath Bhavana Developers • WER1 Group_\\nGSTIN: 27AFQFS0784L1Z6\\n\\n• *Receipt No:* ${document.getElementById("rcNo").value}\\n• *Date:* ${document.getElementById("rcDate").value}\\n• *Flat No:* ${document.getElementById("rcFlatNo").value} (${document.getElementById("rcConfig").value})\\n• *Received From:* ${document.getElementById("rcName").value}\\n• *Amount:* *${fmtINR(amt)}/-* (${numberToIndianWords(amt)})\\n• *Mode:* ${document.getElementById("rcMode").value} | *Ref:* ${document.getElementById("rcRef").value || "-"}\\n• *Bank:* ${document.getElementById("rcBank").value || "-"}\\n• *Towards:* ${document.getElementById("rcMilestone").value}\\n\\n_Subject to realisation of Cheque/DD/Online Transfer. All payments strictly in favour of SHREENATH BHAVANA DEVELOPERS._\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876`;
+    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("rcName").value || "Client", message: msg }) });
+    alert("✅ Payment Receipt sent on WhatsApp!");
+  }
+
+  // --- SEPARATE CALLING_LIST ---
+  async function loadCallingList() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/calling-list?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status === 200) { allCalling = (await res.json()).calling_list || []; renderCallingList(); }
+  }
+  function parseBulkNumbers() {
+    const raw = document.getElementById("bulkPasteInput").value || "", cat = document.getElementById("bulkCategory").value;
+    const existingSet = new Set([...allCalling.map(c => String(c.phone || "").replace(/\\D/g, "").slice(-10)), ...allLeads.map(l => String(l.phone || "").replace(/\\D/g, "").slice(-10))]);
+    const seen = new Set(); parsedBulk = [];
+    raw.split(/\\r?\\n/).filter(l => l.trim()).forEach(line => {
+      const m = line.match(/(?:\\+?91[\\s-]?)?([6-9]\\d{9})/); if (!m || seen.has(m[1])) return;
+      seen.add(m[1]);
+      let name = line.replace(m[0], "").replace(/[-:,|•\\t]+/g, " ").trim();
+      if (!name || name.length < 2) name = cat === "CP Agent" ? "CP Partner" : "Old Lead";
+      parsedBulk.push({ name, phone: "91" + m[1], category: cat, isDup: existingSet.has(m[1]) });
+    });
+    const prev = document.getElementById("parsedPreview"), btn = document.getElementById("saveParsedBtn");
+    document.getElementById("parseStatus").innerText = `${parsedBulk.length} numbers found`;
+    if (!parsedBulk.length) { prev.classList.add("hidden"); btn.classList.add("hidden"); return; }
+    prev.innerHTML = parsedBulk.map(p => `<div class="py-1 flex justify-between"><span><strong>${p.name}</strong> (+${p.phone})</span><span class="${p.isDup ? 'text-rose-600 font-bold' : 'text-emerald-700'}">${p.isDup ? '⚠️ Already in CRM' : '✓ New'}</span></div>`).join("");
+    prev.classList.remove("hidden"); btn.classList.remove("hidden");
+  }
+  async function saveParsedToCallingList() {
+    if (!parsedBulk.length) return;
+    const btn = document.getElementById("saveParsedBtn"); btn.disabled = true; btn.innerText = "Saving...";
+    const res = await fetch("/api/calling-list/bulk-add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, items: parsedBulk }) });
+    btn.disabled = false; btn.innerText = "✅ Add All to Calling_List";
+    if (res.status === 200) { document.getElementById("bulkPasteInput").value = ""; document.getElementById("parsedPreview").classList.add("hidden"); btn.classList.add("hidden"); document.getElementById("parseStatus").innerText = "✅ Added!"; await loadCallingList(); }
+  }
+  function renderCallingList() {
+    const q = (document.getElementById("clSearch").value || "").toLowerCase(), cat = document.getElementById("clCatFilter").value, st = document.getElementById("clStatusFilter").value;
+    document.getElementById("clTotal").innerText = allCalling.length;
+    document.getElementById("clPending").innerText = allCalling.filter(c => (c.status || "Pending") === "Pending").length;
+    document.getElementById("clCalled").innerText = allCalling.filter(c => (c.status || "Pending") !== "Pending").length;
+    const filtered = allCalling.filter(c => ((c.name || "").toLowerCase().includes(q) || String(c.phone || "").includes(q)) && (cat === "ALL" || c.category === cat) && (st === "ALL" || (c.status || "Pending") === st));
+    document.getElementById("callingListContainer").innerHTML = filtered.map(c => {
+      const ph = String(c.phone || "").replace(/\\D/g, ""), sn = (c.name || "Contact").replace(/'/g, "");
+      const catBadge = c.category === "CP Agent" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800";
+      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${catBadge}">${c.category || "Old Leads"}</span> <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${c.status || "Pending"}</span><h3 class="text-sm font-bold text-slate-900 mt-1">${c.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><button onclick="deleteCallingItem('${ph}')" class="text-rose-500 text-xs">🗑️</button></div>${c.notes ? `<p class="text-xs text-slate-600 bg-slate-50 p-2 rounded-lg">${c.notes}</p>` : ""}<div class="flex gap-2 pt-2 border-t"><a href="tel:+${ph}" onclick="openPostCallModal('${ph}','${sn}','${(c.notes || "").replace(/'/g, "")}')" class="flex-1 text-center bg-blue-600 text-white font-bold text-xs py-2 rounded-xl">📞 Call Now</a><button onclick="openPostCallModal('${ph}','${sn}','${(c.notes || "").replace(/'/g, "")}')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl">💬 WA / Log</button></div></div>`;
+    }).join("") || `<div class="col-span-2 bg-white p-6 rounded-2xl text-center text-xs text-slate-400">No contacts in Calling_List.</div>`;
+  }
+  function openPostCallModal(phone, name, notes) { activeCallItem = { phone, name }; document.getElementById("pcName").innerText = name; document.getElementById("pcPhone").innerText = "+" + phone; document.getElementById("pcNotes").value = notes || ""; document.getElementById("postCallModal").classList.remove("hidden"); }
+  function closePostCallModal() { document.getElementById("postCallModal").classList.add("hidden"); }
+  async function sendPostCallWa(type) {
+    if (!activeCallItem) return;
+    if (type === "brochure") { await fetch("/api/chats/send_brochure", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeCallItem.phone }) }); return alert("✅ Brochure sent!"); }
+    const msgs = { details: `Hello *${activeCallItem.name}*! 🙏\\nSharing details of *AVISHA Residences by WER1 Group* (Chinchwad, Pune):\\n• 2 BHK (619 & 640 sq.ft)\\n• 2.5 BHK (805 sq.ft)\\n• 3 BHK (983 sq.ft)\\n0 Shared Walls • MahaRERA: PR1260002602876`, location: `📍 *AVISHA Site Location:*\\nBhoir Colony, Chinchwad, Pune\\nhttps://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune`, cp_reg: `🤝 *AVISHA Channel Partner Registration:*\\nhttps://avisha-whatsapp-bot.onrender.com/cp-register` };
+    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeCallItem.phone, name: activeCallItem.name, message: msgs[type] }) });
+    alert("✅ Sent!");
+  }
+  async function savePostCall() {
+    if (!activeCallItem) return;
+    await fetch("/api/calling-list/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeCallItem.phone, status: document.getElementById("pcStatus").value, next_followup: document.getElementById("pcNextDate").value, notes: document.getElementById("pcNotes").value.trim() }) });
+    closePostCallModal(); await loadCallingList();
+  }
+  async function deleteCallingItem(phone) { if (!confirm("Remove +" + phone + "?")) return; await fetch("/api/calling-list/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone }) }); loadCallingList(); }
+
+  // --- INVENTORY ---
+  async function loadInventory() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/inventory?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status === 200) { allInventory = (await res.json()).inventory || []; renderInventory(); populateFlatDropdowns(); }
+  }
+  function setInvFilter(carpet) { invCarpetFilter = carpet; renderInventory(); }
   function renderInventory() {
     const stFilter = document.getElementById("invStatusFilter").value;
     document.getElementById("invTotal").innerText = allInventory.length || 48;
     document.getElementById("invAvail").innerText = allInventory.filter(f => f.status === "Available").length;
     document.getElementById("invHold").innerText = allInventory.filter(f => f.status === "Hold").length;
     document.getElementById("invBooked").innerText = allInventory.filter(f => f.status === "Booked").length;
-    setTimeout(updateInventoryCharts, 50);
-
-    const filtered = allInventory.filter(f => {
-      const matchCarpet = invCarpetFilter === "ALL" || String(f.carpet).includes(invCarpetFilter);
-      const matchStatus = stFilter === "ALL" || f.status === stFilter;
-      return matchCarpet && matchStatus;
-    });
-
-    const container = document.getElementById("inventoryList");
-    if (!filtered.length) {
-      container.innerHTML = `<div class="bg-white p-6 rounded-2xl text-center text-slate-400">No flats found.</div>`;
-      return;
-    }
-
-    function makeFlatCard(f, posLabel) {
-      if (!f) return `<div class="border-2 border-dashed border-slate-200 rounded-2xl p-3 bg-slate-50/50 text-center text-[11px] text-slate-300 flex items-center justify-center min-h-[92px]">—</div>`;
-      let cls = "bg-emerald-50 border-emerald-400 text-emerald-950";
-      let badge = "bg-emerald-600 text-white";
-      if (f.status === "Hold") { cls = "bg-amber-50 border-amber-400 text-amber-950"; badge = "bg-amber-500 text-slate-950"; }
-      else if (f.status === "Booked") { cls = "bg-rose-50 border-rose-400 text-rose-950"; badge = "bg-rose-600 text-white"; }
-      return `
-        <div onclick="openInvModal(${f.row_index})" class="${cls} border-2 rounded-2xl p-3 cursor-pointer hover:shadow-md transition-all flex flex-col justify-between gap-1 min-h-[92px]">
-          <div class="flex justify-between items-start gap-1">
-            <div><span class="text-[9px] font-bold uppercase tracking-wider opacity-60 block">${posLabel}</span><span class="text-base font-extrabold leading-tight">${f.flat_no}</span></div>
-            <span class="${badge} text-[9px] font-bold uppercase px-2 py-0.5 rounded-full">${f.status}</span>
-          </div>
-          <p class="text-[11px] font-semibold">${f.config} • ${f.carpet} sq.ft</p>
-          ${f.buyer_name ? `<p class="text-[11px] font-bold truncate">👤 ${f.buyer_name}</p>` : `<p class="text-[10px] opacity-60">Tap to edit / book</p>`}
-        </div>`;
-    }
-
-    const floors = {};
-    filtered.forEach(f => { const fl = f.floor || "Other"; if (!floors[fl]) floors[fl] = []; floors[fl].push(f); });
+    const filtered = allInventory.filter(f => (invCarpetFilter === "ALL" || String(f.carpet).includes(invCarpetFilter)) && (stFilter === "ALL" || f.status === stFilter));
+    const floors = {}; filtered.forEach(f => { const fl = f.floor || "Other"; if (!floors[fl]) floors[fl] = []; floors[fl].push(f); });
     const floorNames = Object.keys(floors).sort((a, b) => (parseInt(a) || 99) - (parseInt(b) || 99));
-
-    container.innerHTML = floorNames.map(flName => {
-      const list = floors[flName];
-      const fNum = parseInt(flName) || 0;
-      const isRefugeFloor = (fNum === 8 || fNum === 12);
-      const f4 = list.find(x => String(x.flat_no).endsWith("4"));
-      const f1 = list.find(x => String(x.flat_no).endsWith("1"));
-      const f3 = list.find(x => String(x.flat_no).endsWith("3"));
-      const f2 = list.find(x => String(x.flat_no).endsWith("2"));
-      return `
-        <div class="bg-white p-3.5 rounded-2xl shadow-sm border ${isRefugeFloor ? 'border-orange-400 ring-1 ring-orange-200' : 'border-slate-200'}">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">${flName} ${isRefugeFloor ? '— Refuge Floor' : ''}</h3>
-            ${isRefugeFloor ? `<span class="bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-bold px-2.5 py-0.5 rounded-full">🛡️ Refuge Area on ${flName}</span>` : `<span class="text-[10px] text-slate-400 font-semibold">Typical Layout</span>`}
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-11 gap-2 items-stretch">
-            <div class="sm:col-span-4 flex flex-col gap-2">${makeFlatCard(f4, "Top-Left • 4 Series")}${makeFlatCard(f3, "Bottom-Left • 3 Series")}</div>
-            <div class="sm:col-span-3 flex flex-col justify-between gap-1.5 bg-slate-100 border border-slate-300 rounded-2xl p-2 text-center">
-              <div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-bold text-slate-600">🛗 Lift &amp; Lobby</div>
-              <div class="bg-slate-200/80 border border-slate-300 rounded-xl py-2 text-[10px] font-bold text-slate-700 leading-tight">🪜 Staircase<br/>&amp; Fire Lift</div>
-              ${isRefugeFloor ? `<div class="bg-orange-500 text-white rounded-xl py-1.5 text-[10px] font-extrabold tracking-wide">🛡️ REFUGE AREA</div>` : `<div class="bg-white border border-slate-200 rounded-xl py-1.5 text-[10px] font-semibold text-slate-400">Lobby Passage</div>`}
-            </div>
-            <div class="sm:col-span-4 flex flex-col gap-2">${makeFlatCard(f1, "Top-Right • 1 Series")}${makeFlatCard(f2, "Bottom-Right • 2 Series")}</div>
-          </div>
-        </div>`;
+    document.getElementById("inventoryList").innerHTML = floorNames.map(fl => {
+      const fNum = parseInt(fl) || 0, isRef = (fNum === 8 || fNum === 12);
+      return `<div class="bg-white p-3.5 rounded-2xl shadow-sm border ${isRef ? 'border-orange-400' : 'border-slate-200'}"><h3 class="text-xs font-extrabold uppercase mb-2">${fl} ${isRef ? '🛡️ Refuge Floor' : ''}</h3><div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${floors[fl].map(f => {
+        const cls = f.status === "Booked" ? "bg-rose-50 border-rose-400" : f.status === "Hold" ? "bg-amber-50 border-amber-400" : "bg-emerald-50 border-emerald-400";
+        return `<div onclick="openInvModal(${f.row_index})" class="${cls} border-2 rounded-xl p-2.5 cursor-pointer"><div class="flex justify-between font-extrabold text-sm"><span>${f.flat_no}</span><span class="text-[10px]">${f.status}</span></div><p class="text-[11px]">${f.config} • ${f.carpet}</p><p class="text-[10px] truncate font-semibold">${f.buyer_name || 'Available'}</p></div>`;
+      }).join("")}</div></div>`;
     }).join("");
   }
-
   function openInvModal(rowIndex) {
-    const flat = allInventory.find(f => f.row_index === rowIndex);
-    if (!flat) return;
+    const flat = allInventory.find(f => f.row_index === rowIndex); if (!flat) return;
     editingFlatRow = rowIndex;
     document.getElementById("invModalTitle").innerText = `Flat ${flat.flat_no} (${flat.floor})`;
-    document.getElementById("invModalSub").innerText = `${flat.config} • Carpet Area: ${flat.carpet} sq.ft`;
+    document.getElementById("invModalSub").innerText = `${flat.config} • ${flat.carpet} sq.ft`;
     document.getElementById("iStatus").value = flat.status || "Available";
     document.getElementById("iBuyerName").value = flat.buyer_name || "";
     document.getElementById("iBuyerPhone").value = flat.buyer_phone || "";
@@ -2041,180 +1831,71 @@ async def crm_dashboard():
     document.getElementById("iNotes").value = flat.notes || "";
     document.getElementById("invModal").classList.remove("hidden");
   }
-
   function closeInvModal() { document.getElementById("invModal").classList.add("hidden"); }
-
   async function saveFlatDetails() {
     if (!editingFlatRow) return;
-    const payload = {
-      pwd: crmPwd, row: editingFlatRow,
-      status: document.getElementById("iStatus").value,
-      buyer_name: document.getElementById("iBuyerName").value.trim(),
-      buyer_phone: document.getElementById("iBuyerPhone").value.trim(),
-      booking_date: document.getElementById("iBookDate").value.trim(),
-      price_token: document.getElementById("iPriceToken").value.trim(),
-      notes: document.getElementById("iNotes").value.trim()
-    };
-    const flat = allInventory.find(f => f.row_index === editingFlatRow);
-    if (flat) Object.assign(flat, payload);
+    const payload = { pwd: crmPwd, row: editingFlatRow, status: document.getElementById("iStatus").value, buyer_name: document.getElementById("iBuyerName").value, buyer_phone: document.getElementById("iBuyerPhone").value, booking_date: document.getElementById("iBookDate").value, price_token: document.getElementById("iPriceToken").value, notes: document.getElementById("iNotes").value };
     closeInvModal();
-    renderInventory();
     await fetch("/api/inventory/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    await loadInventory();
   }
 
+  // --- CHATS & LEADS ---
   function openLeadChat(phone, name) { switchTab("chat"); selectChatThread(phone, name); }
-
   async function loadChats() {
     if (!crmPwd) return;
     const res = await fetch(`/api/chats?pwd=${encodeURIComponent(crmPwd)}`);
     if (res.status !== 200) return;
-    const data = await res.json();
-    allChats = data.chats || [];
-    const serverSeq = data.latest_seq || 0;
-    if (lastKnownSeq !== null && serverSeq > lastKnownSeq && allChats.length > 0) {
-      const newest = allChats[0];
-      const lastMsgObj = (newest.messages || [])[newest.messages.length - 1];
-      if (lastMsgObj && lastMsgObj.sender === "customer") { triggerIncomingAlert(newest, lastMsgObj.text); loadLeads(); }
-    }
-    lastKnownSeq = serverSeq;
+    allChats = (await res.json()).chats || [];
     const totalUnread = allChats.reduce((acc, c) => acc + (c.unread || 0), 0);
     const badge = document.getElementById("unreadBadge");
-    if (totalUnread > 0) { badge.innerText = totalUnread; badge.classList.remove("hidden"); }
-    else badge.classList.add("hidden");
-    renderChatContacts();
+    if (totalUnread > 0) { badge.innerText = totalUnread; badge.classList.remove("hidden"); } else badge.classList.add("hidden");
+    document.getElementById("chatContacts").innerHTML = allChats.map(c => `<div onclick="selectChatThread('${c.phone}', '${(c.name || "").replace(/'/g, "")}')" class="p-3 cursor-pointer ${c.phone === activeChatPhone ? 'bg-emerald-50' : 'bg-white'}"><p class="font-bold text-sm truncate">${c.name || c.phone}</p><p class="text-[11px] text-slate-500">+${c.phone}</p></div>`).join("") || `<p class="p-4 text-xs text-slate-400">No chats yet.</p>`;
     if (activeChatPhone) renderActiveChatMessages();
   }
-
-  function renderChatContacts() {
-    const box = document.getElementById("chatContacts");
-    if (!allChats.length) { box.innerHTML = `<p class="p-4 text-xs text-slate-400">No conversations yet.</p>`; return; }
-    box.innerHTML = allChats.map(c => {
-      const lastMsg = (c.messages && c.messages.length) ? c.messages[c.messages.length - 1].text : "";
-      const activeCls = c.phone === activeChatPhone ? "bg-emerald-50" : "bg-white hover:bg-slate-50";
-      const unreadPill = (c.unread && c.unread > 0) ? `<span class="bg-emerald-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">NEW (${c.unread})</span>` : `<span class="text-[10px] text-slate-400">${c.last_time || ""}</span>`;
-      return `
-        <div onclick="selectChatThread('${c.phone}', '${(c.name || "").replace(/'/g, "")}')" class="p-3 cursor-pointer ${activeCls}">
-          <div class="flex justify-between items-center gap-1"><p class="font-bold text-sm text-slate-900 truncate">${c.name || c.phone}</p>${unreadPill}</div>
-          <p class="text-[11px] text-slate-500">+${c.phone}</p>
-          <p class="text-xs text-slate-600 truncate mt-0.5">${lastMsg}</p>
-        </div>`;
-    }).join("");
-  }
-
   async function selectChatThread(phone, name) {
     activeChatPhone = phone;
     document.getElementById("activeChatName").innerText = name || phone;
     document.getElementById("activeChatPhone").innerText = "+" + phone;
     document.getElementById("botToggleBtn").classList.remove("hidden");
-    const thread = allChats.find(c => c.phone === phone);
-    if (thread) thread.unread = 0;
-    renderChatContacts();
     renderActiveChatMessages();
     await fetch("/api/chats/mark_read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone }) });
   }
-
   function renderActiveChatMessages() {
     const thread = allChats.find(c => c.phone === activeChatPhone);
-    const msgBox = document.getElementById("chatMessages");
-    const toggleBtn = document.getElementById("botToggleBtn");
-    if (!thread) { msgBox.innerHTML = `<p class="text-center text-xs text-slate-500 mt-6">Start typing below to chat with +${activeChatPhone}.</p>`; return; }
-    toggleBtn.innerText = thread.bot_paused ? "⏸ Bot Paused (Resume)" : "🤖 Bot Active (Pause)";
-    toggleBtn.className = thread.bot_paused ? "text-xs font-semibold px-3 py-1.5 rounded-lg bg-rose-500 text-white" : "text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950";
-    msgBox.innerHTML = (thread.messages || []).map(m => {
-      const isCustomer = m.sender === "customer";
-      const alignCls = isCustomer ? "justify-start" : "justify-end";
-      const bubbleCls = isCustomer ? "bg-white text-slate-800 rounded-tl-none" : m.sender === "agent" ? "bg-[#d9fdd3] text-slate-900 rounded-tr-none border border-emerald-300" : "bg-[#e7ffdb] text-slate-800 rounded-tr-none";
-      const tag = isCustomer ? "Customer" : m.sender === "agent" ? "You (Sales)" : "AVISHA Bot";
-      return `
-        <div class="flex ${alignCls}">
-          <div class="max-w-[80%] px-3 py-2 rounded-2xl shadow-sm text-xs ${bubbleCls}">
-            <p class="text-[10px] font-bold text-emerald-800 mb-0.5">${tag}</p>
-            <p class="whitespace-pre-line leading-relaxed">${m.text}</p>
-            <p class="text-[9px] text-slate-400 text-right mt-1">${m.time || ""}</p>
-          </div>
-        </div>`;
-    }).join("");
-    msgBox.scrollTop = msgBox.scrollHeight;
+    const box = document.getElementById("chatMessages"); if (!thread) return;
+    document.getElementById("botToggleBtn").innerText = thread.bot_paused ? "⏸ Bot Paused" : "🤖 Bot Active";
+    box.innerHTML = (thread.messages || []).map(m => `<div class="flex ${m.sender === 'customer' ? 'justify-start' : 'justify-end'}"><div class="max-w-[80%] px-3 py-2 rounded-2xl text-xs ${m.sender === 'customer' ? 'bg-white' : 'bg-[#d9fdd3]'}"><p class="whitespace-pre-line">${m.text}</p><p class="text-[9px] text-slate-400 text-right">${m.time || ""}</p></div></div>`).join("");
+    box.scrollTop = box.scrollHeight;
   }
-
-  async function sendQuickBrochure() {
-    if (!activeChatPhone) return alert("Select a customer first");
-    if (!confirm("Send Avisha_Brochure.pdf to +" + activeChatPhone + "?")) return;
-    const res = await fetch("/api/chats/send_brochure", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone })
-    });
-    if (res.status === 200) await loadChats();
-    else alert("Failed to send brochure.");
-  }
-
-  async function sendQuickText(type) {
-    if (!activeChatPhone) return alert("Select a customer first");
-    const templates = {
-      location: "📍 *AVISHA Site Location:*\\nBhoir Colony, Chinchwad, Pune - 411033\\nGoogle Maps: https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
-      plans: "📐 *AVISHA Residences Configurations (0 Shared Walls):*\\n• 2 BHK: 619 sq.ft & 640 sq.ft Carpet\\n• 2.5 BHK: 805 sq.ft Carpet\\n• 3 BHK: 983 sq.ft Carpet\\nLet us know which layout you'd like to explore!",
-      visit: "📅 We would love to host you at *AVISHA by WER1 Group*!\\nWhen would be a convenient day & time for your Site Visit?",
-      price: "💰 We have exclusive pricing & flexible payment plans available for our 2, 2.5 & 3 BHK residences. Please share your preferred configuration & floor band so we can send your personalized Cost Sheet!"
-    };
-    const msg = templates[type];
-    if (!msg) return;
-    const res = await fetch("/api/chats/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: document.getElementById("activeChatName").innerText, message: msg })
-    });
-    if (res.status === 200) await loadChats();
-  }
-
-  async function sendChatReply() {
-    if (!activeChatPhone) return alert("Select a customer first");
-    const inp = document.getElementById("chatReplyInput");
-    const text = inp.value.trim();
-    if (!text) return;
-    inp.value = "";
-    const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, name: document.getElementById("activeChatName").innerText, message: text }) });
-    if (res.status === 200) await loadChats();
-  }
-
-  async function sendChatMedia(input) {
-    if (!activeChatPhone) { input.value = ""; return alert("Select a customer first"); }
-    const file = input.files[0];
-    if (!file) return;
-    const inp = document.getElementById("chatReplyInput");
-    const caption = inp.value.trim();
-    inp.value = "Uploading & sending file...";
-    inp.disabled = true;
-    const formData = new FormData();
-    formData.append("pwd", crmPwd);
-    formData.append("phone", activeChatPhone);
-    formData.append("name", document.getElementById("activeChatName").innerText);
-    formData.append("caption", caption);
-    formData.append("file", file);
-    try {
-      const res = await fetch("/api/chats/send_media", { method: "POST", body: formData });
-      if (res.status === 200) await loadChats();
-      else alert("File upload failed.");
-    } finally { inp.value = ""; inp.disabled = false; input.value = ""; }
-  }
-
-  async function toggleBotForActive() {
+  async function sendQuickBrochure() { if (!activeChatPhone) return; await fetch("/api/chats/send_brochure", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone }) }); loadChats(); }
+  async function sendQuickText(t) {
     if (!activeChatPhone) return;
-    const thread = allChats.find(c => c.phone === activeChatPhone);
-    await fetch("/api/chats/toggle_bot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, paused: thread ? !thread.bot_paused : true }) });
-    await loadChats();
+    const m = { location: "📍 AVISHA Location: https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune", plans: "📐 AVISHA: 2 BHK (619/640), 2.5 BHK (805), 3 BHK (983 sq.ft).", visit: "📅 When would you like to schedule your Site Visit at AVISHA?" }[t];
+    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, message: m }) });
+    loadChats();
   }
-
-  function renderDonut(canvasId, labels, values, colors) {
-    const ctx = document.getElementById(canvasId).getContext("2d");
-    if (charts[canvasId]) charts[canvasId].destroy();
-    charts[canvasId] = new Chart(ctx, {
-      type: "doughnut",
-      data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 2, borderColor: "#ffffff" }] },
-      options: { responsive: true, maintainAspectRatio: false, cutout: "62%", plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } } }
-    });
+  async function sendChatReply() {
+    const inp = document.getElementById("chatReplyInput"); if (!activeChatPhone || !inp.value.trim()) return;
+    const msg = inp.value.trim(); inp.value = "";
+    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, message: msg }) });
+    loadChats();
   }
-
+  async function sendChatMedia(input) {
+    if (!activeChatPhone || !input.files[0]) return;
+    const fd = new FormData(); fd.append("pwd", crmPwd); fd.append("phone", activeChatPhone); fd.append("file", input.files[0]);
+    await fetch("/api/chats/send_media", { method: "POST", body: fd }); input.value = ""; loadChats();
+  }
+  async function toggleBotForActive() {
+    const th = allChats.find(c => c.phone === activeChatPhone);
+    await fetch("/api/chats/toggle_bot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, paused: th ? !th.bot_paused : true }) });
+    loadChats();
+  }
+  function renderDonut(id, labels, values, colors) {
+    const ctx = document.getElementById(id).getContext("2d");
+    if (charts[id]) charts[id].destroy();
+    charts[id] = new Chart(ctx, { type: "doughnut", data: { labels, datasets: [{ data: values, backgroundColor: colors }] }, options: { responsive: true, maintainAspectRatio: false, cutout: "62%", plugins: { legend: { position: "bottom", labels: { boxWidth: 10, font: { size: 10 } } } } } });
+  }
   function updateStatsAndCharts() {
     document.getElementById("statTotal").innerText = allLeads.length;
     document.getElementById("statHot").innerText = allLeads.filter(l => l.temperature === "Hot").length;
@@ -2223,145 +1904,30 @@ async def crm_dashboard():
     document.getElementById("statBooked").innerText = allLeads.filter(l => l.status === "Booked").length;
     renderDonut("tempChart", ["Hot", "Warm", "Cold"], [allLeads.filter(l => l.temperature === "Hot").length, allLeads.filter(l => l.temperature === "Warm").length, allLeads.filter(l => l.temperature === "Cold").length], ["#f43f5e", "#f59e0b", "#38bdf8"]);
     renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length], ["#6366f1", "#10b981", "#f97316"]);
-    renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr-1.20Cr"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L - 1")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
+    renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr+"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
   }
-
-  function getTempBadge(temp) {
-    if (temp === "Hot") return "bg-rose-600 text-white border-rose-600";
-    if (temp === "Cold") return "bg-sky-100 text-sky-800 border-sky-300";
-    return "bg-amber-100 text-amber-800 border-amber-300";
-  }
-
-  function getCardTheme(status, temp) {
-    let base = "bg-white border-slate-200", statusBadge = "bg-slate-100 text-slate-700";
-    if (status === "New Lead") { base = "bg-sky-50/90 border-sky-300 border-l-4 border-l-sky-500"; statusBadge = "bg-sky-600 text-white"; }
-    else if (status === "Contacted") { base = "bg-purple-50/90 border-purple-300 border-l-4 border-l-purple-500"; statusBadge = "bg-purple-600 text-white"; }
-    else if (status === "Site Visit Scheduled") { base = "bg-amber-50/95 border-amber-300 border-l-4 border-l-amber-500"; statusBadge = "bg-amber-500 text-slate-950"; }
-    else if (status === "Site Visit Done") { base = "bg-indigo-50/90 border-indigo-300 border-l-4 border-l-indigo-500"; statusBadge = "bg-indigo-600 text-white"; }
-    else if (status === "Booked") { base = "bg-emerald-50/95 border-emerald-400 border-l-4 border-l-emerald-600"; statusBadge = "bg-emerald-600 text-white"; }
-    else if (status === "Not Interested") { base = "bg-slate-200/80 border-slate-300 border-l-4 border-l-slate-400 opacity-85"; statusBadge = "bg-slate-500 text-white"; }
-    if (temp === "Hot" && status !== "Booked" && status !== "Not Interested") base += " ring-2 ring-rose-500/80";
-    return { base, statusBadge };
-  }
-
   function renderLeads() {
-    const q = document.getElementById("searchInput").value.toLowerCase();
-    const tp = document.getElementById("tempFilter").value;
-    const st = document.getElementById("statusFilter").value;
-    const rq = document.getElementById("reqFilter").value;
-    const bg = document.getElementById("budgetFilter").value;
-    const sr = document.getElementById("sourceFilter").value;
-    const filtered = allLeads.filter(l => {
-      const s = (l.source || l.campaign || "").toLowerCase();
-      const matchSr = (() => {
-        if (sr === "ALL") return true;
-        if (sr === "WALKIN") return s.includes("walk");
-        if (sr === "FACEBOOK") return s.includes("facebook") || s.includes("fb") || s.includes("meta");
-        if (sr === "INSTAGRAM") return s.includes("insta") || s.includes("ig");
-        if (sr === "WHATSAPP") return s.includes("whatsapp") || s.includes("bot");
-        if (sr === "CP") return s.startsWith("cp") || s.includes("channel") || s.includes("broker");
-        if (sr === "PHONE") return s.includes("phone") || s.includes("call");
-        if (sr === "REFERENCE") return s.includes("ref");
-        return true;
-      })();
-      return ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q))
-        && (tp === "ALL" || l.temperature === tp)
-        && (st === "ALL" || l.status === st)
-        && (rq === "ALL" || (l.requirement || "").includes(rq))
-        && (bg === "ALL" || (l.budget || "").includes(bg))
-        && matchSr;
-    });
-    const container = document.getElementById("leadsList");
-    if (!filtered.length) { container.innerHTML = `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`; return; }
-    const statuses = ["New Lead", "Contacted", "Site Visit Scheduled", "Site Visit Done", "Booked", "Not Interested"];
-    const temps = ["Hot", "Warm", "Cold"];
-    const budgets = ["-", "70L - 80L", "80L - 1 Cr", "1 Cr - 1.20 Cr"];
-    container.innerHTML = filtered.map(l => {
-      const cleanPhone = (l.phone || "").replace(/\\D/g, "");
-      const safeName = (l.name || "Lead").replace(/'/g, "");
-      const safeVisit = (l.visit_date || "-").replace(/'/g, "");
-      const waMsg = encodeURIComponent(`Hello ${l.name}, reaching out from AVISHA by WER1 Group.`);
-      const theme = getCardTheme(l.status, l.temperature);
+    const q = document.getElementById("searchInput").value.toLowerCase(), tp = document.getElementById("tempFilter").value, st = document.getElementById("statusFilter").value, rq = document.getElementById("reqFilter").value, sr = document.getElementById("sourceFilter").value;
+    const filtered = allLeads.filter(l => ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q)) && (tp === "ALL" || l.temperature === tp) && (st === "ALL" || l.status === st) && (rq === "ALL" || (l.requirement || "").includes(rq)) && (sr === "ALL" || (l.source || "").toLowerCase().includes(sr.toLowerCase())));
+    document.getElementById("leadsList").innerHTML = filtered.map(l => {
+      const ph = (l.phone || "").replace(/\\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
       const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
-      return `
-        <div class="${theme.base} p-4 rounded-2xl shadow-sm border flex flex-col justify-between gap-3 transition-all">
-          <div>
-            <div class="flex justify-between items-start gap-2">
-              <div>
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-white/90 text-slate-700 border border-slate-200">#${l.row || ""} • ${l.source}</span>
-                  <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${theme.statusBadge}">${l.status}</span>
-                  ${isDup ? `<span class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Duplicate</span>` : ""}
-                </div>
-                <h3 class="text-base font-bold text-slate-900 mt-1.5">${l.name || "Lead"}</h3>
-                <p class="text-xs text-slate-600">+${cleanPhone} • ${l.date || ""}</p>
-              </div>
-              <div class="flex flex-col items-end gap-1">
-                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-white text-indigo-700 border border-indigo-200">${l.requirement || "-"}</span>
-                <span class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-white text-emerald-700 border border-emerald-200">💰 ${l.budget}</span>
-              </div>
-            </div>
-            <div class="mt-2 text-xs text-slate-700 space-y-1">
-              <p><strong>Visit Date:</strong> ${l.visit_date || "-"}</p>
-              <p><strong>Notes:</strong> ${l.notes || "-"}</p>
-            </div>
-          </div>
-          <div class="pt-2.5 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap gap-1.5">
-              <a href="tel:+${cleanPhone}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a>
-              <button onclick="openLeadChat('${cleanPhone}', '${safeName}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button>
-              <button onclick="sendReminder('${cleanPhone}', '${safeName}', '${safeVisit}')" class="bg-amber-500 text-slate-950 text-xs font-bold px-2.5 py-1.5 rounded-lg" title="Send Site Visit Reminder">🔔 Remind</button>
-              <a href="https://wa.me/${cleanPhone}?text=${waMsg}" target="_blank" class="bg-white border border-slate-300 text-slate-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">WA</a>
-              <button onclick="deleteLead(${l.row}, '${cleanPhone}', '${safeName}')" class="bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 text-xs font-semibold px-2.5 py-1.5 rounded-lg">🗑️</button>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <select onchange="updateLeadField(${l.row}, 'temperature', this.value)" class="border rounded-lg px-2 py-1 text-xs font-bold ${getTempBadge(l.temperature)}">${temps.map(t => `<option value="${t}" ${l.temperature === t ? "selected" : ""}>${t === "Hot" ? "🔥 Hot" : t === "Cold" ? "❄️ Cold" : "🌤️ Warm"}</option>`).join("")}</select>
-              <select onchange="updateLeadField(${l.row}, 'budget', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-medium bg-white">${budgets.map(b => `<option value="${b}" ${l.budget === b ? "selected" : ""}>${b === "-" ? "Budget: -" : b}</option>`).join("")}</select>
-              <select onchange="updateLeadField(${l.row}, 'status', this.value)" class="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold bg-white">${statuses.map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("")}</select>
-            </div>
-          </div>
-        </div>`;
-    }).join("");
+      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source} • ${l.status}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+    }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
   }
-
-  async function updateLeadField(row, field, value) {
-    const item = allLeads.find(x => x.row === row);
-    if (!item) return;
-    item[field] = value;
-    await fetch("/api/leads/update", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ pwd: crmPwd, row, status: item.status, temperature: item.temperature, budget: item.budget }) });
-    updateStatsAndCharts();
-    renderLeads();
-  }
-
-  async function deleteLead(row, phone, name) {
-    if (!confirm(`Delete "${name}" (+${phone}) permanently?`)) return;
-    allLeads = allLeads.filter(x => x.row !== row);
-    updateStatsAndCharts();
-    renderLeads();
-    await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) });
-    await loadLeads();
-  }
-
+  async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
   function closeAddModal() { document.getElementById("addModal").classList.add("hidden"); }
-
   async function saveNewLead() {
-    const payload = {
-      pwd: crmPwd,
-      name: document.getElementById("mName").value.trim(),
-      phone: document.getElementById("mPhone").value.trim(),
-      requirement: document.getElementById("mReq").value,
-      budget: document.getElementById("mBudget").value,
-      temperature: document.getElementById("mTemp").value,
-      source: document.getElementById("mSource").value,
-      visit_date: document.getElementById("mVisit").value.trim(),
-      notes: document.getElementById("mNotes").value.trim()
-    };
-    if (!payload.phone) return alert("Please enter phone number");
-    await fetch("/api/leads/add", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload) });
-    closeAddModal();
-    loadLeads();
+    await fetch("/api/leads/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, name: document.getElementById("mName").value, phone: document.getElementById("mPhone").value, requirement: document.getElementById("mReq").value, budget: document.getElementById("mBudget").value, temperature: document.getElementById("mTemp").value, source: document.getElementById("mSource").value, visit_date: document.getElementById("mVisit").value, notes: document.getElementById("mNotes").value }) });
+    closeAddModal(); loadLeads();
   }
+  function exportLeadsCSV() {
+    const csv = ["Name,Phone,Req,Budget,Source,Status", ...allLeads.map(l => `"${l.name}","${l.phone}","${l.requirement}","${l.budget}","${l.source}","${l.status}"`)].join("\\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "Avisha_Leads.csv"; a.click();
+  }
+  async function sendDailyReport() { if (!confirm("Send Daily Report?")) return; const d = await (await fetch(`/api/daily-report?pwd=${encodeURIComponent(crmPwd)}`)).json(); alert(d.status === "sent" ? "✅ Report sent!" : d.report); }
+  function openToastChat() { document.getElementById("toastBanner").classList.add("hidden"); if (toastPhone) openLeadChat(toastPhone, toastName); }
 </script>
 </body>
 </html>"""
@@ -2369,7 +1935,7 @@ async def crm_dashboard():
 
 
 # ---------------------------------------------------------
-# 6. CUSTOMER INQUIRY FORM & PRINTABLE QR (WITH SMART 60-DAY CP DUPLICATE CHECK)
+# 7. CUSTOMER INQUIRY FORM & QR (WITH 60-DAY DUPLICATE CHECK)
 # ---------------------------------------------------------
 @app.post("/api/cp-lead")
 @app.post("/api/inquiry")
@@ -2382,98 +1948,38 @@ async def api_submit_inquiry_lead(request: Request):
     if not cust_phone:
         return JSONResponse(content={"error": "Customer mobile number is required"}, status_code=400)
 
-    email = str(body.get("email", "")).strip()
-    area = str(body.get("area", "")).strip()
-    profession = str(body.get("profession", "")).strip()
-    req = str(body.get("requirement", "2 BHK")).strip()
-    budget = str(body.get("budget", "-")).strip()
-    floor_band = str(body.get("floor_band", "-")).strip()
-    purpose = str(body.get("purpose", "-")).strip()
-    timeline = str(body.get("timeline", "-")).strip()
-    finance = str(body.get("finance", "-")).strip()
-    visit_date = str(body.get("visit_date", "-")).strip() or "-"
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", visit_date):
-        visit_date = datetime.strptime(visit_date, "%Y-%m-%d").strftime("%d %b %Y")
-
     source_raw = str(body.get("source", "Site Hoarding / Walk-in")).strip()
-    cp_name = str(body.get("cp_name", "")).strip()
-    cp_firm = str(body.get("cp_firm", "")).strip()
+    cp_name, cp_firm = str(body.get("cp_name", "")).strip(), str(body.get("cp_firm", "")).strip()
     cp_phone = re.sub(r"\D", "", str(body.get("cp_phone", "")))
-    ref_name = str(body.get("ref_name", "")).strip()
+    if "Channel Partner" in source_raw and (not cp_name or not cp_firm or len(cp_phone) < 10):
+        return JSONResponse(content={"error": "CP Name, Firm Name, and 10-digit CP Mobile are required."}, status_code=400)
+    source_label = f"CP - {cp_name} ({cp_firm})" if "Channel Partner" in source_raw else source_raw
 
-    if "Channel Partner" in source_raw:
-        if not cp_name or not cp_firm or len(cp_phone) < 10:
-            return JSONResponse(
-                content={"error": "CP Name, CP Firm Name, and valid 10-digit CP Contact Number are required."},
-                status_code=400,
-            )
-        source_label = f"CP - {cp_name} ({cp_firm})"
-    elif "Referral" in source_raw and ref_name:
-        source_label = f"Referral - {ref_name}"
-    else:
-        source_label = source_raw
-
-    # Smart 60-Day Duplicate Check
-    existing_leads = await fetch_leads_from_sheet()
-    dup_info = check_60day_duplicate(cust_phone, existing_leads)
-
+    dup_info = check_60day_duplicate(cust_phone, await fetch_leads_from_sheet())
     notes_parts = []
     if dup_info:
         notes_parts.append(f"⚠️ DUPLICATE LEAD (Existing: {dup_info['prev_source']} on {dup_info['prev_date']})")
-    if area:
-        notes_parts.append(f"Area: {area}")
-    if profession:
-        notes_parts.append(f"Work: {profession}")
-    if email:
-        notes_parts.append(f"Email: {email}")
-    if floor_band and floor_band != "-":
-        notes_parts.append(f"Floor: {floor_band}")
-    if purpose and purpose != "-":
-        notes_parts.append(f"Purpose: {purpose}")
-    if timeline and timeline != "-":
-        notes_parts.append(f"Timeline: {timeline}")
-    if finance and finance != "-":
-        notes_parts.append(f"Mode: {finance}")
+    if body.get("area"):
+        notes_parts.append(f"Area: {body['area']}")
+    if body.get("floor_band"):
+        notes_parts.append(f"Floor: {body['floor_band']}")
     if "Channel Partner" in source_raw:
-        notes_parts.append(f"CP: {cp_name} | Firm: {cp_firm} | CP Ph: {cp_phone}")
-    elif ref_name:
-        notes_parts.append(f"Ref: {ref_name}")
+        notes_parts.append(f"CP: {cp_name} | Firm: {cp_firm} | Ph: {cp_phone}")
     final_notes = " | ".join(notes_parts) or "-"
 
     await sync_lead_to_sheet({
-        "action": "upsert",
-        "name": cust_name,
-        "phone": cust_phone,
-        "requirement": req,
-        "budget": budget,
-        "campaign": source_label,
-        "visit_date": visit_date,
-        "lead_status": "Site Visit Done" if visit_date != "-" else "New Lead",
-        "temperature": "Hot",
-        "notes": final_notes,
+        "action": "upsert", "name": cust_name, "phone": cust_phone,
+        "requirement": body.get("requirement", "2 BHK"), "budget": body.get("budget", "-"),
+        "campaign": source_label, "visit_date": body.get("visit_date", "-"),
+        "lead_status": "Site Visit Done", "temperature": "Hot", "notes": final_notes,
     })
 
-    # Admin la WhatsApp Alert
     admin_ph = re.sub(r"\D", "", ADMIN_ALERT_PHONE)
     if len(admin_ph) == 10:
         admin_ph = "91" + admin_ph
     if admin_ph:
-        dup_banner = (
-            f"🚨 *60-DAY DUPLICATE ALERT!* Already registered via *{dup_info['prev_source']}* ({dup_info['prev_date']})\n\n"
-            if dup_info
-            else ""
-        )
-        alert_msg = (
-            f"{dup_banner}"
-            f"📋 *New Customer Inquiry Form!*\n"
-            f"👤 *Name:* {cust_name} (+{cust_phone})\n"
-            f"🏠 *Config:* {req} | *Budget:* {budget}\n"
-            f"📍 *Source:* {source_label}\n"
-            f"📅 *Visit Date:* {visit_date}\n"
-            f"📝 *Details:* {final_notes}\n\n"
-            f"👉 Open CRM: https://avisha-whatsapp-bot.onrender.com/crm"
-        )
-        await send_whatsapp_text(admin_ph, alert_msg, sender_role="bot", log_to_crm=False)
+        dup_banner = f"🚨 *60-DAY DUPLICATE ALERT!* Existing: *{dup_info['prev_source']}*\n\n" if dup_info else ""
+        await send_whatsapp_text(admin_ph, f"{dup_banner}📋 *New Inquiry:* {cust_name} (+{cust_phone})\n🏠 {body.get('requirement')} | Source: {source_label}\n📝 {final_notes}", sender_role="bot", log_to_crm=False)
 
     return {"status": "ok", "duplicate": bool(dup_info)}
 
@@ -2481,573 +1987,57 @@ async def api_submit_inquiry_lead(request: Request):
 @app.get("/cp-form", response_class=HTMLResponse)
 @app.get("/inquiry", response_class=HTMLResponse)
 async def customer_inquiry_form():
-    html = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha | Customer Inquiry Form</title>
-  <link rel="icon" type="image/jpeg" href="/icon.jpeg" />
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-slate-100 min-h-screen flex items-center justify-center p-3 sm:p-5 font-sans">
-  <div class="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden border border-slate-200">
-    <div class="bg-gradient-to-r from-slate-900 to-slate-800 text-white p-5 flex items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-11 h-11 rounded-xl bg-white p-0.5 object-contain" />
-        <div>
-          <h1 class="text-lg font-extrabold tracking-wide">CUSTOMER INQUIRY FORM</h1>
-          <p class="text-[11px] text-amber-400 font-semibold">AVISHA • Bhoir Colony, Chinchwad, Pune - 411033</p>
-        </div>
-      </div>
-    </div>
-
-    <form id="inqForm" onsubmit="submitInquiry(event)" class="p-5 space-y-3.5 text-sm">
-      <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b pb-1">Site Visit Registration</p>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Visitor Full Name *</label>
-          <input id="custName" required type="text" placeholder="Full Name"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-amber-500 outline-none" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Mobile / WhatsApp No. *</label>
-          <input id="custPhone" required type="tel" pattern="[0-9]{10,12}" placeholder="10-digit mobile"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-amber-500 outline-none" />
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Email ID</label>
-          <input id="email" type="email" placeholder="Optional"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 outline-none" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Current Area</label>
-          <input id="area" type="text" placeholder="e.g. Chinchwad"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 outline-none" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Profession</label>
-          <input id="profession" type="text" placeholder="Company / Work"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 outline-none" />
-        </div>
-      </div>
-
-      <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b pb-1 pt-2">1. Home Requirement & Preferences</p>
-
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Preferred Configuration *</label>
-          <select id="req" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="2 BHK (Type 2)">2 BHK (Type 2)</option>
-            <option value="2 BHK (Type 3)">2 BHK (Type 3)</option>
-            <option value="2.5 BHK (Type 1)">2.5 BHK (Type 1)</option>
-            <option value="3 BHK (Type 4)">3 BHK (Type 4)</option>
-          </select>
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Budget Range</label>
-          <select id="budget" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="70L - 80L">70L - 80L</option>
-            <option value="80L - 1 Cr">80L - 1 Cr</option>
-            <option value="1 Cr - 1.20 Cr">1 Cr - 1.20 Cr</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Preferred Floor Band</label>
-          <select id="floorBand" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="Lower (1-4)">Lower (1–4)</option>
-            <option value="Mid (5-8)">Mid (5–8)</option>
-            <option value="Higher (9-12)">Higher (9–12)</option>
-            <option value="Any">Any Floor</option>
-          </select>
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Buying Timeline</label>
-          <select id="timeline" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="Immediate">Immediate (0–1 Month)</option>
-            <option value="1-3 Months">1–3 Months</option>
-            <option value="3-6 Months">3–6 Months</option>
-            <option value="6-12 Months">6–12 Months</option>
-            <option value="1 Year+">1 Year+</option>
-            <option value="Just Exploring">Just Exploring</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Purchase Purpose</label>
-          <select id="purpose" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="Self-Use">Self-Use</option>
-            <option value="Investment">Investment</option>
-          </select>
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Financing Mode</label>
-          <select id="finance" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white">
-            <option value="Home Loan">Home Loan</option>
-            <option value="Self-Funded">Self-Funded</option>
-          </select>
-        </div>
-      </div>
-
-      <div>
-        <label class="block text-xs font-bold text-slate-600 mb-1">Visit Date *</label>
-        <input id="visitDate" required type="date"
-          class="w-full border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-amber-500 outline-none" />
-      </div>
-
-      <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b pb-1 pt-2">2. How did you hear about Avisha?</p>
-
-      <div>
-        <label class="block text-xs font-bold text-slate-600 mb-1">Lead Source *</label>
-        <select id="source" onchange="handleSourceChange()" class="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white font-semibold">
-          <option value="Site Hoarding / Walk-in">Site Hoarding / Walk-in</option>
-          <option value="Instagram / Facebook Ad">Instagram / Facebook Ad</option>
-          <option value="Google / Maps">Google / Maps</option>
-          <option value="Newspaper / Pamphlet">Newspaper / Pamphlet</option>
-          <option value="Friend / Family Referral">Friend / Family Referral</option>
-          <option value="Channel Partner (CP)">Channel Partner (CP)</option>
-        </select>
-      </div>
-
-      <div id="refBox" class="hidden bg-sky-50 border border-sky-200 p-3 rounded-2xl">
-        <label class="block text-xs font-bold text-sky-900 mb-1">Referral Name</label>
-        <input id="refName" type="text" placeholder="Friend / Family Member Name"
-          class="w-full border border-sky-300 bg-white rounded-xl px-3 py-2 outline-none" />
-      </div>
-
-      <div id="cpBox" class="hidden bg-amber-50 border border-amber-300 p-3.5 rounded-2xl space-y-2.5">
-        <p class="text-[11px] font-bold uppercase text-amber-800">Channel Partner Details (All Required)</p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">CP Name *</label>
-            <input id="cpName" type="text" placeholder="Partner / Broker Name"
-              class="w-full border border-amber-300 bg-white rounded-xl px-3 py-2 outline-none" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">CP Firm Name *</label>
-            <input id="cpFirm" type="text" placeholder="e.g. Realty Firm"
-              class="w-full border border-amber-300 bg-white rounded-xl px-3 py-2 outline-none" />
-          </div>
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">CP Contact Number *</label>
-          <input id="cpPhone" type="tel" pattern="[0-9]{10,12}" placeholder="10-digit CP mobile"
-            class="w-full border border-amber-300 bg-white rounded-xl px-3 py-2 outline-none" />
-        </div>
-      </div>
-
-      <button id="submitBtn" type="submit"
-        class="w-full bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold py-3 rounded-xl shadow-md transition mt-2">
-        Submit Inquiry ✓
-      </button>
-
-      <p class="text-[10px] text-center text-slate-400 pt-1">
-        Shreenath Bhavana Developers • WeR1 Group | MahaRERA: PR1260002602876
-      </p>
-    </form>
-
-    <div id="successBox" class="hidden p-8 text-center space-y-3">
-      <div class="text-5xl">✅</div>
-      <h2 class="text-xl font-bold text-emerald-700">Thank You for Visiting Avisha!</h2>
-      <p class="text-xs text-slate-600">Your inquiry has been registered with <strong>Shreenath Bhavana Developers • WeR1 Group</strong>. Our team will connect with you shortly.</p>
-      <button onclick="location.reload()" class="mt-3 bg-slate-900 text-white text-xs font-semibold px-4 py-2 rounded-xl">
-        New Inquiry Form
-      </button>
-    </div>
-  </div>
-
-<script>
-  document.getElementById("visitDate").valueAsDate = new Date();
-
-  function handleSourceChange() {
-    const src = document.getElementById("source").value;
-    const cpBox = document.getElementById("cpBox");
-    const refBox = document.getElementById("refBox");
-    const isCp = src === "Channel Partner (CP)";
-    const isRef = src === "Friend / Family Referral";
-
-    cpBox.classList.toggle("hidden", !isCp);
-    refBox.classList.toggle("hidden", !isRef);
-
-    document.getElementById("cpName").required = isCp;
-    document.getElementById("cpFirm").required = isCp;
-    document.getElementById("cpPhone").required = isCp;
-  }
-
-  async function submitInquiry(e) {
-    e.preventDefault();
-
-    const src = document.getElementById("source").value;
-    const cpName = document.getElementById("cpName").value.trim();
-    const cpFirm = document.getElementById("cpFirm").value.trim();
-    const cpPhone = document.getElementById("cpPhone").value.replace(/\\D/g, "");
-
-    if (src === "Channel Partner (CP)") {
-      if (!cpName || !cpFirm || cpPhone.length < 10) {
-        alert("Please enter CP Name, CP Firm Name, and a valid 10-digit CP Contact Number.");
-        if (!cpName) document.getElementById("cpName").focus();
-        else if (!cpFirm) document.getElementById("cpFirm").focus();
-        else document.getElementById("cpPhone").focus();
-        return;
-      }
-    }
-
-    const btn = document.getElementById("submitBtn");
-    btn.disabled = true;
-    btn.innerText = "Submitting...";
-
-    const payload = {
-      customer_name: document.getElementById("custName").value.trim(),
-      customer_phone: document.getElementById("custPhone").value.trim(),
-      email: document.getElementById("email").value.trim(),
-      area: document.getElementById("area").value.trim(),
-      profession: document.getElementById("profession").value.trim(),
-      requirement: document.getElementById("req").value,
-      budget: document.getElementById("budget").value,
-      floor_band: document.getElementById("floorBand").value,
-      timeline: document.getElementById("timeline").value,
-      purpose: document.getElementById("purpose").value,
-      finance: document.getElementById("finance").value,
-      visit_date: document.getElementById("visitDate").value,
-      source: src,
-      ref_name: document.getElementById("refName").value.trim(),
-      cp_name: cpName,
-      cp_firm: cpFirm,
-      cp_phone: cpPhone,
-    };
-
-    try {
-      const res = await fetch("/api/inquiry", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.status === 200) {
-        document.getElementById("inqForm").classList.add("hidden");
-        document.getElementById("successBox").classList.remove("hidden");
-      } else {
-        const err = await res.json().catch(() => ({}));
-        alert(err.error || "Submission failed. Please check all required fields.");
-        btn.disabled = false;
-        btn.innerText = "Submit Inquiry ✓";
-      }
-    } catch (err) {
-      alert("Network error. Please try again.");
-      btn.disabled = false;
-      btn.innerText = "Submit Inquiry ✓";
-    }
-  }
-</script>
-</body>
-</html>"""
-    return HTMLResponse(content=html)
+    return HTMLResponse("""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>Avisha | Customer Inquiry Form</title><script src="https://cdn.tailwindcss.com"></script></head>
+<body class="bg-slate-100 min-h-screen flex items-center justify-center p-4"><div class="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden">
+<div class="bg-slate-900 text-white p-5"><h1 class="text-lg font-extrabold">CUSTOMER INQUIRY FORM</h1><p class="text-xs text-amber-400">AVISHA • Bhoir Colony, Chinchwad, Pune</p></div>
+<form id="f" onsubmit="sub(event)" class="p-5 space-y-3 text-sm">
+<input id="n" required placeholder="Visitor Full Name *" class="w-full border rounded-xl px-3 py-2"/>
+<input id="p" required type="tel" pattern="[0-9]{10,12}" placeholder="10-digit Mobile / WhatsApp *" class="w-full border rounded-xl px-3 py-2"/>
+<div class="grid grid-cols-2 gap-2"><select id="r" class="border rounded-xl px-3 py-2"><option>2 BHK (619)</option><option>2 BHK (640)</option><option>2.5 BHK (805)</option><option>3 BHK (983)</option></select>
+<select id="b" class="border rounded-xl px-3 py-2"><option>70L - 80L</option><option>80L - 1 Cr</option><option>1 Cr - 1.20 Cr</option></select></div>
+<select id="s" onchange="document.getElementById('cpb').classList.toggle('hidden',this.value!=='Channel Partner (CP)')" class="w-full border rounded-xl px-3 py-2 font-semibold"><option>Site Hoarding / Walk-in</option><option>Instagram / Facebook Ad</option><option>Friend / Family Referral</option><option>Channel Partner (CP)</option></select>
+<div id="cpb" class="hidden bg-amber-50 p-3 rounded-xl space-y-2"><input id="cn" placeholder="CP Name *" class="w-full border rounded-lg px-3 py-1.5"/><input id="cf" placeholder="CP Firm Name *" class="w-full border rounded-lg px-3 py-1.5"/><input id="cp" placeholder="CP Mobile *" class="w-full border rounded-lg px-3 py-1.5"/></div>
+<button type="submit" class="w-full bg-slate-900 text-amber-400 font-bold py-3 rounded-xl">Submit Inquiry ✓</button></form>
+<div id="ok" class="hidden p-8 text-center"><div class="text-4xl">✅</div><h2 class="text-lg font-bold text-emerald-700 mt-2">Thank You for Visiting Avisha!</h2></div></div>
+<script>async function sub(e){e.preventDefault();const res=await fetch('/api/inquiry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({customer_name:n.value,customer_phone:p.value,requirement:r.value,budget:b.value,source:s.value,cp_name:cn.value,cp_firm:cf.value,cp_phone:cp.value})});if(res.status===200){f.classList.add('hidden');ok.classList.remove('hidden');}else alert((await res.json()).error||'Error');}</script></body></html>""")
 
 
 @app.get("/cp-qr", response_class=HTMLResponse)
 @app.get("/inquiry-qr", response_class=HTMLResponse)
 async def inquiry_printable_qr(request: Request):
-    form_url = str(request.base_url).rstrip("/") + "/inquiry"
-    encoded_url = urllib.parse.quote(form_url, safe="")
-    qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={encoded_url}"
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha Customer Inquiry QR Standee</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>@media print {{ .no-print {{ display: none; }} }}</style>
-</head>
-<body class="bg-slate-100 min-h-screen flex flex-col items-center justify-center p-6">
-  <div class="bg-white rounded-3xl shadow-2xl border-4 border-slate-900 p-8 max-w-sm w-full text-center space-y-4">
-    <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-16 h-16 mx-auto rounded-2xl object-contain border" />
-    <div>
-      <h1 class="text-2xl font-extrabold text-slate-900 tracking-wide">AVISHA</h1>
-      <p class="text-xs font-bold uppercase tracking-widest text-amber-600">By WeR1 Group • Chinchwad</p>
-    </div>
-    <div class="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 inline-block">
-      <img src="{qr_img}" alt="Customer Inquiry QR" class="w-60 h-60 mx-auto rounded-lg" />
-    </div>
-    <div>
-      <p class="text-base font-extrabold text-slate-900">Customer Inquiry Form</p>
-      <p class="text-xs text-slate-600 mt-1">Scan this QR code to register your site visit &amp; get project details.</p>
-    </div>
-  </div>
-  <button onclick="window.print()" class="no-print mt-6 bg-slate-900 text-amber-400 font-bold px-6 py-3 rounded-xl shadow-lg hover:bg-slate-800">
-    🖨️ Print QR Standee
-  </button>
-</body>
-</html>"""
-    return HTMLResponse(content=html)
+    qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(str(request.base_url).rstrip('/') + '/inquiry', safe='')}"
+    return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="UTF-8"/><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-slate-100 min-h-screen flex flex-col items-center justify-center p-6"><div class="bg-white rounded-3xl border-4 border-slate-900 p-8 text-center space-y-3"><h1 class="text-2xl font-extrabold">AVISHA</h1><p class="text-xs font-bold text-amber-600">CUSTOMER INQUIRY QR</p><img src="{qr_img}" class="w-60 h-60 mx-auto"/></div></body></html>""")
 
 
-# ---------------------------------------------------------
-# 7. CHANNEL PARTNER (CP) EMPANELMENT / REGISTRATION FORM
-# ---------------------------------------------------------
 @app.post("/api/cp-register")
 async def api_cp_register(request: Request):
     body = await request.json()
-    cp_name = str(body.get("cp_name", "")).strip()
-    firm_name = str(body.get("firm_name", "")).strip()
+    cp_name, firm_name, rera_no = str(body.get("cp_name", "")).strip(), str(body.get("firm_name", "")).strip(), str(body.get("rera_no", "")).strip()
     cp_phone = re.sub(r"\D", "", str(body.get("cp_phone", "")))
     if len(cp_phone) == 10:
         cp_phone = "91" + cp_phone
-    email = str(body.get("email", "")).strip()
-    rera_no = str(body.get("rera_no", "")).strip()
-    gst_pan = str(body.get("gst_pan", "")).strip()
-    office_area = str(body.get("office_area", "")).strip()
-    agreed = bool(body.get("agreed", False))
-
     if not cp_name or not firm_name or len(cp_phone) < 10 or not rera_no:
-        return JSONResponse(
-            content={"error": "CP Name, Firm Name, 10-digit Mobile, and MahaRERA No. are required."},
-            status_code=400,
-        )
-    if not agreed:
-        return JSONResponse(
-            content={"error": "Please accept the Terms & Conditions to register."},
-            status_code=400,
-        )
-
-    notes_text = (
-        f"CP REGISTRATION | Firm: {firm_name} | RERA: {rera_no}"
-        + (f" | GST/PAN: {gst_pan}" if gst_pan else "")
-        + (f" | Area: {office_area}" if office_area else "")
-        + (f" | Email: {email}" if email else "")
-        + " | T&C: Accepted"
-    )
-
-    await sync_lead_to_sheet({
-        "action": "upsert",
-        "name": f"{cp_name} ({firm_name})",
-        "phone": cp_phone,
-        "requirement": "CP Empanelment",
-        "budget": "-",
-        "campaign": "CP Registration",
-        "visit_date": now_ist_str(),
-        "lead_status": "New Lead",
-        "temperature": "Warm",
-        "notes": notes_text,
-    })
-
-    # Admin la WhatsApp Alert
-    admin_ph = re.sub(r"\D", "", ADMIN_ALERT_PHONE)
-    if len(admin_ph) == 10:
-        admin_ph = "91" + admin_ph
-    if admin_ph:
-        alert_msg = (
-            f"🤝 *New Channel Partner Registered!*\n"
-            f"👤 *Name:* {cp_name}\n"
-            f"🏢 *Firm:* {firm_name}\n"
-            f"📱 *Phone:* +{cp_phone}\n"
-            f"📜 *MahaRERA No:* {rera_no}\n"
-            f"🧾 *GST/PAN:* {gst_pan or '-'}\n"
-            f"📍 *Area:* {office_area or '-'}\n"
-            f"✅ *T&C:* Accepted\n\n"
-            f"👉 Open CRM: https://avisha-whatsapp-bot.onrender.com/crm"
-        )
-        await send_whatsapp_text(admin_ph, alert_msg, sender_role="bot", log_to_crm=False)
-
+        return JSONResponse(content={"error": "All required fields must be filled."}, status_code=400)
+    await sync_lead_to_sheet({"action": "upsert", "name": f"{cp_name} ({firm_name})", "phone": cp_phone, "requirement": "CP Empanelment", "campaign": "CP Registration", "visit_date": now_ist_str(), "lead_status": "New Lead", "temperature": "Warm", "notes": f"RERA: {rera_no} | Firm: {firm_name}"})
     return {"status": "ok"}
 
 
 @app.get("/cp-register", response_class=HTMLResponse)
 async def cp_empanelment_page():
-    html = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha | Channel Partner Registration</title>
-  <link rel="icon" type="image/jpeg" href="/icon.jpeg" />
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-slate-100 min-h-screen flex items-center justify-center p-3 sm:p-5 font-sans">
-  <div class="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden border border-slate-200">
-    <div class="bg-gradient-to-r from-slate-900 to-slate-800 text-white p-5 flex items-center gap-3">
-      <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-11 h-11 rounded-xl bg-white p-0.5 object-contain" />
-      <div>
-        <h1 class="text-lg font-extrabold tracking-wide">CHANNEL PARTNER REGISTRATION</h1>
-        <p class="text-[11px] text-amber-400 font-semibold">AVISHA • Shreenath Bhavana Developers • WeR1 Group</p>
-      </div>
-    </div>
-
-    <form id="cpRegForm" onsubmit="submitCpReg(event)" class="p-5 space-y-3.5 text-sm">
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Authorized Person Name *</label>
-          <input id="cpName" required type="text" placeholder="Full Name"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-amber-500 outline-none" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Firm / Agency Name *</label>
-          <input id="firmName" required type="text" placeholder="e.g. Shree Realty"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-amber-500 outline-none" />
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Mobile / WhatsApp No. *</label>
-          <input id="cpPhone" required type="tel" pattern="[0-9]{10,12}" placeholder="10-digit mobile"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-amber-500 outline-none" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">Email ID</label>
-          <input id="email" type="email" placeholder="Optional"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 outline-none" />
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">MahaRERA Reg. No. *</label>
-          <input id="reraNo" required type="text" placeholder="e.g. A521000XXXXX"
-            class="w-full border border-amber-400 bg-amber-50/40 rounded-xl px-3 py-2 uppercase focus:ring-2 focus:ring-amber-500 outline-none" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">GST / PAN Number</label>
-          <input id="gstPan" type="text" placeholder="Optional (for billing)"
-            class="w-full border border-slate-300 rounded-xl px-3 py-2 uppercase outline-none" />
-        </div>
-      </div>
-
-      <div>
-        <label class="block text-xs font-bold text-slate-600 mb-1">Office Area / City</label>
-        <input id="officeArea" type="text" placeholder="e.g. Chinchwad, Wakad, Pimpri"
-          class="w-full border border-slate-300 rounded-xl px-3 py-2 outline-none" />
-      </div>
-
-      <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-[11px] text-slate-700 space-y-1.5 max-h-48 overflow-y-auto">
-        <p class="font-extrabold text-slate-900 uppercase tracking-wide">Terms &amp; Conditions (CP Empanelment)</p>
-        <ul class="list-disc pl-4 space-y-1 leading-relaxed">
-          <li><strong>Valid MahaRERA:</strong> The Channel Partner must hold an active MahaRERA agent registration to be eligible for brokerage.</li>
-          <li><strong>Client Tagging &amp; Validity:</strong> A client must be registered at the site via the official Customer Inquiry Form with CP details. Lead validity is generally <strong>60 days</strong> from the first registered site visit.</li>
-          <li><strong>First-Come Basis:</strong> In case of multiple CP claims for the same buyer, the first validly recorded site visit / source will be considered (final decision rests with the Developer).</li>
-          <li><strong>Brokerage Payout:</strong> Commission is payable only after execution &amp; registration of the Agreement for Sale, receipt of minimum required payment (as decided by the Developer), and submission of a valid GST/tax invoice.</li>
-          <li><strong>No Unauthorised Offers:</strong> CPs shall not quote prices, discounts, or commitments other than official developer cost sheets and marketing material.</li>
-          <li><strong>Compliance:</strong> Standard TDS/GST deductions will apply as per government rules. Developer reserves the right to modify these terms or reject any registration without prior notice.</li>
-        </ul>
-      </div>
-
-      <label class="flex items-start gap-2.5 cursor-pointer bg-amber-50 border border-amber-300 rounded-xl p-3">
-        <input id="agreeTc" type="checkbox" required class="mt-0.5 w-4 h-4 accent-slate-900" />
-        <span class="text-xs font-semibold text-slate-800">
-          I confirm that the above MahaRERA &amp; firm details are accurate, and I accept all <strong>Terms &amp; Conditions</strong> for AVISHA.
-        </span>
-      </label>
-
-      <button id="submitBtn" type="submit"
-        class="w-full bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold py-3 rounded-xl shadow-md transition">
-        Register as Channel Partner ✓
-      </button>
-
-      <p class="text-[10px] text-center text-slate-400">
-        Project MahaRERA: PR1260002602876 • Bhoir Colony, Chinchwad, Pune
-      </p>
-    </form>
-
-    <div id="successBox" class="hidden p-8 text-center space-y-3">
-      <div class="text-5xl">✅</div>
-      <h2 class="text-xl font-bold text-emerald-700">CP Registration Successful!</h2>
-      <p class="text-xs text-slate-600">Thank you for registering with <strong>AVISHA by WeR1 Group</strong>. Your firm &amp; MahaRERA details have been recorded.</p>
-      <button onclick="location.reload()" class="mt-3 bg-slate-900 text-white text-xs font-semibold px-4 py-2 rounded-xl">
-        Register Another Partner
-      </button>
-    </div>
-  </div>
-
-<script>
-  async function submitCpReg(e) {
-    e.preventDefault();
-    if (!document.getElementById("agreeTc").checked) {
-      alert("Please accept the Terms & Conditions to proceed.");
-      return;
-    }
-
-    const btn = document.getElementById("submitBtn");
-    btn.disabled = true;
-    btn.innerText = "Submitting...";
-
-    const payload = {
-      cp_name: document.getElementById("cpName").value.trim(),
-      firm_name: document.getElementById("firmName").value.trim(),
-      cp_phone: document.getElementById("cpPhone").value.trim(),
-      email: document.getElementById("email").value.trim(),
-      rera_no: document.getElementById("reraNo").value.trim().toUpperCase(),
-      gst_pan: document.getElementById("gstPan").value.trim().toUpperCase(),
-      office_area: document.getElementById("officeArea").value.trim(),
-      agreed: true,
-    };
-
-    try {
-      const res = await fetch("/api/cp-register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.status === 200) {
-        document.getElementById("cpRegForm").classList.add("hidden");
-        document.getElementById("successBox").classList.remove("hidden");
-      } else {
-        const err = await res.json().catch(() => ({}));
-        alert(err.error || "Registration failed. Please check all required fields.");
-        btn.disabled = false;
-        btn.innerText = "Register as Channel Partner ✓";
-      }
-    } catch (err) {
-      alert("Network error. Please try again.");
-      btn.disabled = false;
-      btn.innerText = "Register as Channel Partner ✓";
-    }
-  }
-</script>
-</body>
-</html>"""
-    return HTMLResponse(content=html)
+    return HTMLResponse("""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>Avisha | CP Registration</title><script src="https://cdn.tailwindcss.com"></script></head>
+<body class="bg-slate-100 min-h-screen flex items-center justify-center p-4"><div class="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden">
+<div class="bg-slate-900 text-white p-5"><h1 class="text-lg font-extrabold">CHANNEL PARTNER REGISTRATION</h1><p class="text-xs text-amber-400">AVISHA • Shreenath Bhavana Developers • WER1 Group</p></div>
+<form id="f" onsubmit="sub(event)" class="p-5 space-y-3 text-sm">
+<input id="n" required placeholder="Authorized Person Name *" class="w-full border rounded-xl px-3 py-2"/>
+<input id="fm" required placeholder="Firm / Agency Name *" class="w-full border rounded-xl px-3 py-2"/>
+<input id="p" required type="tel" pattern="[0-9]{10,12}" placeholder="10-digit Mobile *" class="w-full border rounded-xl px-3 py-2"/>
+<input id="rr" required placeholder="MahaRERA Reg. No. *" class="w-full border border-amber-400 rounded-xl px-3 py-2 uppercase"/>
+<button type="submit" class="w-full bg-slate-900 text-amber-400 font-bold py-3 rounded-xl">Register as Channel Partner ✓</button></form>
+<div id="ok" class="hidden p-8 text-center"><div class="text-4xl">✅</div><h2 class="text-lg font-bold text-emerald-700 mt-2">CP Registration Successful!</h2></div></div>
+<script>async function sub(e){e.preventDefault();const res=await fetch('/api/cp-register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cp_name:n.value,firm_name:fm.value,cp_phone:p.value,rera_no:rr.value})});if(res.status===200){f.classList.add('hidden');ok.classList.remove('hidden');}else alert((await res.json()).error||'Error');}</script></body></html>""")
 
 
 @app.get("/cp-register-qr", response_class=HTMLResponse)
 async def cp_register_printable_qr(request: Request):
-    form_url = str(request.base_url).rstrip("/") + "/cp-register"
-    encoded_url = urllib.parse.quote(form_url, safe="")
-    qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={encoded_url}"
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avisha CP Registration QR Standee</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>@media print {{ .no-print {{ display: none; }} }}</style>
-</head>
-<body class="bg-slate-100 min-h-screen flex flex-col items-center justify-center p-6">
-  <div class="bg-white rounded-3xl shadow-2xl border-4 border-slate-900 p-8 max-w-sm w-full text-center space-y-4">
-    <img src="/icon.jpeg" onerror="this.style.display='none'" class="w-16 h-16 mx-auto rounded-2xl object-contain border" />
-    <div>
-      <h1 class="text-2xl font-extrabold text-slate-900 tracking-wide">AVISHA</h1>
-      <p class="text-xs font-bold uppercase tracking-widest text-amber-600">By WeR1 Group • Chinchwad</p>
-    </div>
-    <div class="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 inline-block">
-      <img src="{qr_img}" alt="CP Registration QR" class="w-60 h-60 mx-auto rounded-lg" />
-    </div>
-    <div>
-      <p class="text-base font-extrabold text-slate-900">Channel Partner Registration</p>
-      <p class="text-xs text-slate-600 mt-1">Scan this QR code to register your firm &amp; MahaRERA details (60 Days Lead Validity).</p>
-    </div>
-  </div>
-  <button onclick="window.print()" class="no-print mt-6 bg-slate-900 text-amber-400 font-bold px-6 py-3 rounded-xl shadow-lg hover:bg-slate-800">
-    🖨️ Print CP QR Standee
-  </button>
-</body>
-</html>"""
-    return HTMLResponse(content=html)
+    qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(str(request.base_url).rstrip('/') + '/cp-register', safe='')}"
+    return HTMLResponse(f"""<!DOCTYPE html><html><head><meta charset="UTF-8"/><script src="https://cdn.tailwindcss.com"></script></head><body class="bg-slate-100 min-h-screen flex flex-col items-center justify-center p-6"><div class="bg-white rounded-3xl border-4 border-slate-900 p-8 text-center space-y-3"><h1 class="text-2xl font-extrabold">AVISHA</h1><p class="text-xs font-bold text-amber-600">CP REGISTRATION QR</p><img src="{qr_img}" class="w-60 h-60 mx-auto"/></div></body></html>""")
