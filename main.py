@@ -1357,7 +1357,7 @@ async def crm_dashboard():
             <p>4. Agreement should be done within 30 days from the date of booking.</p>
             <p>5. Booking amount &amp; all payments strictly in favour of <strong>"SHREENATH BHAVANA DEVELOPERS"</strong>.</p>
             <p>6. In case of booking cancellation, administration charges will be ₹25,000/-.</p>
-            <p>7. Maintenance Charges: ₹50,000/- at the time of possession.</p>
+            <p>7. Maintenance Charges: Rs. 3/- per sq.ft. + GST for 24 months.</p>
             <p>8. Bank Facility Approved By: <strong>HDFC, AXIS, ICICI, SBI</strong>.</p>
             <p>9. Contact Details: 9130109252 / 8975462525 | Email: enquiry@wer1group.in | Web: wer1group.in.</p>
           </div>
@@ -1850,7 +1850,7 @@ async def crm_dashboard():
         <td class="border border-[#5c2b30] p-1.5 text-right">${fmtINR(agVal)}</td>
       </tr>`;
 
-    return `🏠 *AVISHA — FLAT COST SHEET*\\n_(Project by Shreenath Bhavana Developers • WER1 Group)_\\n\\n👤 *Client:* ${client}\\n🏢 *Flat No:* ${flatNo} | *Type:* ${cfg} | *Carpet:* ${carpet} sq.ft\\n\\n• Agreement Value: ${fmtINR(agVal)}\\n• Stamp Duty (${stampPct}%): ${fmtINR(stamp)}\\n• Registration Charges: ${fmtINR(reg)}\\n• GST (${gstPct}%): ${fmtINR(gst)}\\n• Legal Charges: ${fmtINR(legal)}\\n💰 *TOTAL COST: ${fmtINR(total)}*\\n\\n📌 *Terms:* Booking ₹1,00,000/- | Maintenance ₹50,000/- at possession | TDS 1% applicable above ₹50L | Approved Banks: HDFC, AXIS, ICICI, SBI.\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876\\n📞 Enquiry: 9130109252 / 8975462525`;
+    return `🏠 *AVISHA — FLAT COST SHEET*\\n_(Project by Shreenath Bhavana Developers • WER1 Group)_\\n\\n👤 *Client:* ${client}\\n🏢 *Flat No:* ${flatNo} | *Type:* ${cfg} | *Carpet:* ${carpet} sq.ft\\n\\n• Agreement Value: ${fmtINR(agVal)}\\n• Stamp Duty (${stampPct}%): ${fmtINR(stamp)}\\n• Registration Charges: ${fmtINR(reg)}\\n• GST (${gstPct}%): ${fmtINR(gst)}\\n• Legal Charges: ${fmtINR(legal)}\\n💰 *TOTAL COST: ${fmtINR(total)}*\\n\\n📌 *Terms:* Booking ₹1,00,000/- | Maintenance Rs. 3/- per sq.ft. + GST for 24 months | TDS 1% applicable above ₹50L | Approved Banks: HDFC, AXIS, ICICI, SBI.\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876\\n📞 Enquiry: 9130109252 / 8975462525`;
   }
   function copyCostSheetText() { navigator.clipboard.writeText(calcCostSheet()).then(() => alert("✅ Cost Sheet copied!")); }
   function cleanInPhoneJs(raw) {
@@ -2101,7 +2101,7 @@ async def crm_dashboard():
           <tr class="bg-[#FCF9F4]"><td class="p-1.5 border border-[#D9CCB9] font-bold">Agreed Consideration Value</td><td class="p-1.5 border border-[#D9CCB9] font-extrabold">${fmtINR(agVal)}/- (${numberToIndianWords(agVal)})</td></tr>
           <tr><td class="p-1.5 border border-[#D9CCB9] font-bold">Booking Amount Received</td><td class="p-1.5 border border-[#D9CCB9] font-bold">${fmtINR(paidAmt)}/- (Ref: ${payRef})</td></tr>
         </table>
-        <p class="text-[10px] leading-snug"><strong>Key Terms:</strong> (1) Stamp Duty, Registration, GST, Legal, and Maintenance charges (₹50,000/- at possession) are payable extra as applicable. (2) Agreement for Sale shall be executed and registered within 30 days of booking. (3) TDS @1% is applicable on agreement value of ₹50 Lakh and above. (4) This allotment is strictly subject to timely payment of stage-wise instalments and execution of the registered Agreement for Sale.</p>
+        <p class="text-[10px] leading-snug"><strong>Key Terms:</strong> (1) Stamp Duty, Registration, GST, Legal, and Maintenance charges (Rs. 3/- per sq.ft. + GST for 24 months) are payable extra as applicable. (2) Agreement for Sale shall be executed and registered within 30 days of booking. (3) TDS @1% is applicable on agreement value of ₹50 Lakh and above. (4) This allotment is strictly subject to timely payment of stage-wise instalments and execution of the registered Agreement for Sale.</p>
         ${signBlock}`;
       return `📄 *ALLOTMENT LETTER — AVISHA*\n_Shreenath Bhavana Developers • WER1 Group_\n\nDear *${name}*,\nRef: ${refNo} | Date: ${dtStr}\nWe are pleased to allot *Flat No. ${flatNo}* (${floor}, ${cfg}, ${carpet} sq.ft.) at *AVISHA*, Chinchwad, Pune.\n• Agreement Value: *${fmtINR(agVal)}/-*\n• Booking Received: *${fmtINR(paidAmt)}/-* (Ref: ${payRef})\n• MahaRERA: PR1260002602876\n\nPlease complete Agreement for Sale registration within 30 days. Contact: 9130109252 / 8975462525.`;
     }
