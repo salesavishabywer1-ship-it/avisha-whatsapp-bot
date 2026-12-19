@@ -1155,7 +1155,7 @@ async def crm_dashboard():
         <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Temp</option><option value="Hot">🔥 Hot</option><option value="Warm">🌤️ Warm</option><option value="Cold">❄️ Cold</option></select>
         <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Status</option><option value="New Lead">New Lead</option><option value="Contacted">Contacted</option><option value="Site Visit Scheduled">Site Visit Scheduled</option><option value="Site Visit Done">Site Visit Done</option><option value="Booked">Booked</option><option value="Not Interested">Not Interested</option></select>
         <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All BHK</option><option value="2 BHK">2 BHK</option><option value="2.5 BHK">2.5 BHK</option><option value="3 BHK">3 BHK</option></select>
-        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="WALKIN">🚶 Walk-in</option><option value="FACEBOOK">📘 Facebook</option><option value="INSTAGRAM">📸 Instagram</option><option value="WHATSAPP">💬 WhatsApp Bot</option><option value="CP">🤝 CP</option></select>
+        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="walk">🚶 Walk-in</option><option value="facebook">📘 Facebook</option><option value="instagram">📸 Instagram</option><option value="whatsapp">💬 WhatsApp Bot</option><option value="cp">🤝 CP</option></select>
         <button onclick="exportLeadsCSV()" class="bg-sky-600 text-white font-semibold text-xs px-3 py-1.5 rounded-xl">⬇️ Export CSV</button>
       </div>
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
@@ -2470,6 +2470,19 @@ async def crm_dashboard():
 # ---------------------------------------------------------
 # 7. FULL CUSTOMER INQUIRY FORM & PRINTABLE QR (60-DAY DUP CHECK)
 # ---------------------------------------------------------
+def classify_source_bucket(source_raw: str) -> str:
+    s = (source_raw or "").lower()
+    if "channel partner" in s or s.startswith("cp"):
+        return "Channel_Partner"
+    if "instagram" in s or "insta" in s:
+        return "Instagram"
+    if "facebook" in s or "fb" in s:
+        return "Facebook"
+    if "whatsapp" in s:
+        return "WhatsApp"
+    return "Walk-in"
+
+
 @app.post("/api/cp-lead")
 @app.post("/api/inquiry")
 async def api_submit_inquiry_lead(request: Request):
@@ -2482,11 +2495,12 @@ async def api_submit_inquiry_lead(request: Request):
         return JSONResponse(content={"error": "Customer mobile number is required"}, status_code=400)
 
     source_raw = str(body.get("source", "Site Hoarding / Walk-in")).strip()
+    source_bucket = classify_source_bucket(source_raw)
     cp_name, cp_firm = str(body.get("cp_name", "")).strip(), str(body.get("cp_firm", "")).strip()
     cp_phone = re.sub(r"\D", "", str(body.get("cp_phone", "")))
-    if "Channel Partner" in source_raw and (not cp_name or not cp_firm or len(cp_phone) < 10):
+    if source_bucket == "Channel_Partner" and (not cp_name or not cp_firm or len(cp_phone) < 10):
         return JSONResponse(content={"error": "CP Name, Firm Name, and 10-digit CP Mobile are required."}, status_code=400)
-    source_label = f"CP - {cp_name} ({cp_firm})" if "Channel Partner" in source_raw else source_raw
+    source_label = f"CP - {cp_name} ({cp_firm})" if source_bucket == "Channel_Partner" else source_raw
 
     dup_info = check_60day_duplicate(cust_phone, await fetch_leads_from_sheet())
     notes_parts = []
@@ -2496,7 +2510,7 @@ async def api_submit_inquiry_lead(request: Request):
         notes_parts.append(f"Area: {body['area']}")
     if body.get("floor_band"):
         notes_parts.append(f"Floor: {body['floor_band']}")
-    if "Channel Partner" in source_raw:
+    if source_bucket == "Channel_Partner":
         notes_parts.append(f"CP: {cp_name} | Firm: {cp_firm} | Ph: {cp_phone}")
     if body.get("notes"):
         notes_parts.append(str(body["notes"]).strip())
@@ -2505,18 +2519,42 @@ async def api_submit_inquiry_lead(request: Request):
     await sync_lead_to_sheet({
         "action": "upsert", "name": cust_name, "phone": cust_phone,
         "requirement": body.get("requirement", "2 BHK"), "budget": body.get("budget", "-"),
-        "campaign": source_label, "visit_date": body.get("visit_date", now_ist_str()),
+        "campaign": source_label, "source_bucket": source_bucket,
+        "visit_date": body.get("visit_date", now_ist_str()),
         "lead_status": "Site Visit Done", "temperature": "Hot", "notes": final_notes,
     })
+
+    # Log inquiry into WhatsApp CRM Chat Inbox & Chats sheet so it appears in CRM Chat tab
+    inbox_summary = (
+        f"📋 Form Inquiry ({source_label})\n"
+        f"🏠 {body.get('requirement', '2 BHK')} | Budget: {body.get('budget', '-')}"
+        + (f"\n📝 {final_notes}" if final_notes != "-" else "")
+    )
+    log_chat_message(cust_phone, cust_name, "customer", inbox_summary)
+
+    # Send confirmation + brochure to customer on WhatsApp (if Cloud API configured)
+    welcome_msg = (
+        f"Thank you for visiting *AVISHA by WER1 Group*, *{cust_name}*! 🙏\n\n"
+        f"We have registered your inquiry for *{body.get('requirement', '2 BHK')}* (Source: *{source_label}*). "
+        f"Our sales executive will connect with you shortly."
+    )
+    sent_cust = await send_whatsapp_text(cust_phone, welcome_msg, sender_role="bot")
+    if sent_cust:
+        await send_brochure(cust_phone, "en")
 
     admin_ph = re.sub(r"\D", "", ADMIN_ALERT_PHONE)
     if len(admin_ph) == 10:
         admin_ph = "91" + admin_ph
     if admin_ph:
         dup_banner = f"🚨 *60-DAY DUPLICATE ALERT!* Existing: *{dup_info['prev_source']}*\n\n" if dup_info else ""
-        await send_whatsapp_text(admin_ph, f"{dup_banner}📋 *New Site Inquiry:* {cust_name} (+{cust_phone})\n🏠 {body.get('requirement')} | Budget: {body.get('budget', '-')}\n📣 Source: {source_label}\n📝 {final_notes}", sender_role="bot", log_to_crm=False)
+        await send_whatsapp_text(
+            admin_ph,
+            f"{dup_banner}📋 *New {source_bucket} Inquiry:* {cust_name} (+{cust_phone})\n🏠 {body.get('requirement')} | Budget: {body.get('budget', '-')}\n📣 Source: {source_label}\n📝 {final_notes}",
+            sender_role="bot",
+            log_to_crm=False,
+        )
 
-    return {"status": "ok", "duplicate": bool(dup_info), "prev_source": dup_info["prev_source"] if dup_info else ""}
+    return {"status": "ok", "bucket": source_bucket, "duplicate": bool(dup_info), "prev_source": dup_info["prev_source"] if dup_info else ""}
 
 
 @app.get("/cp-form", response_class=HTMLResponse)
