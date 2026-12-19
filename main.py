@@ -513,7 +513,7 @@ async def handle_whatsapp_message(request: Request):
                         )
                         await send_whatsapp_text(admin_ph, alert_msg, sender_role="bot", log_to_crm=False)
 
-                    if chat_threads.get(clean_ph, {}).get("bot_paused"):
+                    if chat_threads.get(clean_ph, {}).get("bot_paused") and not (button_id.startswith("vdate_") or button_id.startswith("slot_")):
                         continue
                     await process_bot_conversation(from_phone, profile_name, text_body, button_id)
     except Exception as e:
@@ -860,14 +860,21 @@ async def api_mark_chat_read(request: Request):
     return {"status": "ok"}
 
 
+def normalize_in_phone(raw_phone: str) -> str:
+    digits = re.sub(r"\D", "", str(raw_phone or ""))
+    if digits.startswith("0") and len(digits) == 11:
+        digits = "91" + digits[1:]
+    elif len(digits) == 10:
+        digits = "91" + digits
+    return digits
+
+
 @app.post("/api/chats/send")
 async def api_send_chat(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    phone = re.sub(r"\D", "", body.get("phone", ""))
-    if len(phone) == 10:
-        phone = "91" + phone
+    phone = normalize_in_phone(body.get("phone", ""))
     message = body.get("message", "").strip()
     if not phone or not message:
         return JSONResponse(content={"error": "Missing phone or message"}, status_code=400)
@@ -875,7 +882,20 @@ async def api_send_chat(request: Request):
         chat_threads[phone]["bot_paused"] = True
         chat_threads[phone]["unread"] = 0
     ok = await send_whatsapp_text(phone, message, sender_role="agent")
-    return {"status": "sent" if ok else "logged", "thread": chat_threads.get(phone)}
+    return {"status": "sent" if ok else "fallback", "phone": phone, "thread": chat_threads.get(phone)}
+
+
+@app.post("/api/chats/send_visit_picker")
+async def api_send_visit_picker(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = normalize_in_phone(body.get("phone", ""))
+    if not phone:
+        return JSONResponse(content={"error": "Missing phone"}, status_code=400)
+    lang = user_sessions.get(phone, {}).get("lang", "en")
+    await send_date_picker(phone, lang)
+    return {"status": "sent"}
 
 
 @app.post("/api/chats/send_brochure")
@@ -1727,11 +1747,25 @@ async def crm_dashboard():
     return `🏠 *AVISHA — FLAT COST SHEET*\\n_(Project by Shreenath Bhavana Developers • WER1 Group)_\\n\\n👤 *Client:* ${client}\\n🏢 *Flat No:* ${flatNo} | *Type:* ${cfg} | *Carpet:* ${carpet} sq.ft\\n\\n• Agreement Value: ${fmtINR(agVal)}\\n• Stamp Duty (${stampPct}%): ${fmtINR(stamp)}\\n• Registration Charges: ${fmtINR(reg)}\\n• GST (${gstPct}%): ${fmtINR(gst)}\\n• Legal Charges: ${fmtINR(legal)}\\n💰 *TOTAL COST: ${fmtINR(total)}*\\n\\n📌 *Terms:* Booking ₹1,00,000/- | Maintenance ₹50,000/- at possession | TDS 1% applicable above ₹50L | Approved Banks: HDFC, AXIS, ICICI, SBI.\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876\\n📞 Enquiry: 9130109252 / 8975462525`;
   }
   function copyCostSheetText() { navigator.clipboard.writeText(calcCostSheet()).then(() => alert("✅ Cost Sheet copied!")); }
+  function cleanInPhoneJs(raw) {
+    let d = String(raw || "").replace(/\\D/g, "");
+    if (d.startsWith("0") && d.length === 11) d = "91" + d.slice(1);
+    else if (d.length === 10) d = "91" + d;
+    return d;
+  }
   async function sendCostSheetWhatsApp() {
-    const phone = document.getElementById("csCustPhone").value.replace(/\\D/g, "");
-    if (phone.length < 10) return alert("Enter valid 10-digit Customer WhatsApp number.");
-    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("csCustName").value || "Client", message: calcCostSheet() }) });
-    alert("✅ Official Cost Sheet sent on WhatsApp!");
+    const phone = cleanInPhoneJs(document.getElementById("csCustPhone").value);
+    if (phone.length < 12) return alert("Enter valid 10-digit Customer WhatsApp number.");
+    const msg = calcCostSheet();
+    try {
+      const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("csCustName").value || "Client", message: msg }) });
+      const data = await res.json();
+      if (res.ok && data.status === "sent") {
+        alert("✅ Official Cost Sheet sent via WhatsApp Bot!");
+        return;
+      }
+    } catch (e) {}
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank");
   }
 
   // --- PAYMENT RECEIPT (EXACT PDF FORMAT) ---
@@ -1836,12 +1870,19 @@ async def crm_dashboard():
   }
 
   async function sendReceiptWhatsApp() {
-    const phone = document.getElementById("rcPhone").value.replace(/\\D/g, "");
-    if (phone.length < 10) return alert("Enter valid 10-digit Customer Mobile Number.");
+    const phone = cleanInPhoneJs(document.getElementById("rcPhone").value);
+    if (phone.length < 12) return alert("Enter valid 10-digit Customer Mobile Number.");
     const amt = Number(document.getElementById("rcAmount").value) || 0;
     const msg = `🧾 *AVISHA — OFFICIAL PAYMENT RECEIPT (CUSTOMER COPY)*\\n_Shreenath Bhavana Developers • WER1 Group_\\nGSTIN: 27AFQFS0784L1Z6\\n\\n• *Receipt No:* ${document.getElementById("rcNo").value}\\n• *Date:* ${document.getElementById("rcDate").value}\\n• *Flat No:* ${document.getElementById("rcFlatNo").value} (${document.getElementById("rcConfig").value})\\n• *Received From:* ${document.getElementById("rcName").value}\\n• *Amount:* *${fmtINR(amt)}/-* (${numberToIndianWords(amt)})\\n• *Mode:* ${document.getElementById("rcMode").value} | *Ref:* ${document.getElementById("rcRef").value || "-"}\\n• *Bank:* ${document.getElementById("rcBank").value || "-"}\\n• *Towards:* ${document.getElementById("rcMilestone").value}\\n\\n_Subject to realisation of Cheque/DD/Online Transfer. All payments strictly in favour of SHREENATH BHAVANA DEVELOPERS._\\n📍 Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876`;
-    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("rcName").value || "Client", message: msg }) });
-    alert("✅ Payment Receipt sent on WhatsApp!");
+    try {
+      const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("rcName").value || "Client", message: msg }) });
+      const data = await res.json();
+      if (res.ok && data.status === "sent") {
+        alert("✅ Payment Receipt sent via WhatsApp Bot!");
+        return;
+      }
+    } catch (e) {}
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank");
   }
 
   // --- SEPARATE CALLING_LIST ---
@@ -1979,7 +2020,15 @@ async def crm_dashboard():
   async function sendQuickBrochure() { if (!activeChatPhone) return; await fetch("/api/chats/send_brochure", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone }) }); loadChats(); }
   async function sendQuickText(t) {
     if (!activeChatPhone) return;
-    const m = { location: "📍 AVISHA Location: https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune", plans: "📐 AVISHA: 2 BHK (619/640), 2.5 BHK (805), 3 BHK (983 sq.ft).", visit: "📅 When would you like to schedule your Site Visit at AVISHA?" }[t];
+    if (t === "visit") {
+      await fetch("/api/chats/send_visit_picker", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone }) });
+      loadChats();
+      return;
+    }
+    const m = {
+      location: "📍 *AVISHA Residences — Site Location*\nBhoir Colony, Chinchwad, Pune - 411033\n🗺️ https://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune",
+      plans: "✨ *AVISHA RESIDENCES — CARPET AREA & CONFIGURATIONS* ✨\n_A Gift of Graceful Living • WER1 Group, Chinchwad_\n\n🏡 *Spacious Residences (RERA Carpet):*\n▪ *2 BHK (Type A):* 619 sq.ft.\n▪ *2 BHK (Type B):* 640 sq.ft.\n▪ *2.5 BHK:* 805 sq.ft.\n▪ *3 BHK:* 983 sq.ft.\n\n🌟 *Why Choose AVISHA?*\n✔ 0 Shared Walls — Complete Privacy & Ventilation\n✔ Rooftop Lifestyle Amenities\n✔ MahaRERA Reg.: PR1260002602876\n\n_Reply *Visit* to book your Site Visit or ask for a detailed Cost Sheet!_"
+    }[t];
     await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeChatPhone, message: m }) });
     loadChats();
   }
