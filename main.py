@@ -1049,6 +1049,12 @@ async def crm_dashboard():
         box-shadow: none !important; border: none !important; border-radius: 0 !important;
         padding: 7mm 9mm !important; margin: 0 !important;
       }
+      body.print-letter #letterPrintArea, body.print-letter #letterPrintArea * { visibility: visible !important; }
+      body.print-letter #letterPrintArea {
+        position: absolute; left: 0; top: 0; width: 100%;
+        box-shadow: none !important; border: none !important; border-radius: 0 !important;
+        padding: 10mm 12mm !important; margin: 0 !important;
+      }
       .no-print { display: none !important; }
     }
   </style>
@@ -1094,6 +1100,7 @@ async def crm_dashboard():
         <button onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-amber-500">🏢 Inventory</button>
         <button onclick="switchTab('costsheet')" class="bg-yellow-400 text-slate-950 font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-yellow-300">💰 Cost Sheet</button>
         <button onclick="switchTab('receipt')" class="bg-rose-500 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-rose-400">🧾 Receipt</button>
+        <button onclick="switchTab('letters')" class="bg-indigo-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-indigo-500">📄 Letters</button>
         <button onclick="switchTab('chat')" class="bg-emerald-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-emerald-500">
           💬 Chat <span id="unreadBadge" class="hidden ml-1 bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">0</span>
         </button>
@@ -1146,7 +1153,7 @@ async def crm_dashboard():
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-extrabold text-slate-900">📋 Bulk Import to Separate <span class="text-blue-600">Calling_List</span></h2>
-            <p class="text-[11px] text-slate-500">Original Meta/WhatsApp leads mix honar nahit. Paper/WhatsApp/Excel madhun numbers paste kara:</p>
+            <p class="text-[11px] text-slate-500">Imported contacts stay separate from your main Meta &amp; WhatsApp leads. Paste names and numbers from WhatsApp, Excel, or notes:</p>
           </div>
           <select id="bulkCategory" class="border-2 border-blue-400 bg-blue-50 rounded-xl px-3 py-1.5 text-xs font-bold text-blue-900">
             <option value="Old Leads">🗂️ Old Leads</option>
@@ -1185,7 +1192,7 @@ async def crm_dashboard():
       <!-- Type-wise Inventory Summary (2 BHK 619, 2 BHK 640, 2.5 BHK 805, 3 BHK 983) -->
       <div class="bg-white p-3.5 rounded-2xl shadow-sm border border-slate-200 mb-4">
         <div class="flex items-center justify-between mb-2.5">
-          <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#2B080C]">📊 Type-wise Summary (Kiti Gele / Kiti Rahile)</h3>
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#2B080C]">📊 Type-wise Availability Summary</h3>
           <span class="text-[10px] text-slate-500 font-semibold">Click card to filter</span>
         </div>
         <div id="invTypeSummary" class="grid grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
@@ -1257,7 +1264,7 @@ async def crm_dashboard():
               <input id="csTargetTotal" oninput="onCsTargetTotalInput()" type="number" placeholder="e.g. 7800000" class="w-full border border-emerald-500 bg-white rounded-xl px-2.5 py-1.5 font-bold text-emerald-800" />
             </div>
           </div>
-          <p class="text-[10px] text-slate-600">Agreement madhun 2L kami karayche astil tar davya box madhe <strong>200000</strong> taka; kinva direct final all-inclusive price (ud. <strong>7800000</strong>) ujvya box madhe taka — Agreement Value &amp; Tax aapoaap adjust hotil.</p>
+          <p class="text-[10px] text-slate-600">Enter a discount amount (e.g., <strong>200000</strong>) in the left box to deduct from Agreement Value, or enter a final all-inclusive price (e.g., <strong>7800000</strong>) in the right box — Agreement Value and taxes will adjust automatically.</p>
         </div>
         <div class="flex flex-wrap gap-2 pt-2 border-t">
           <button onclick="sendCostSheetWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-3 rounded-xl">💬 Send on WhatsApp</button>
@@ -1457,6 +1464,93 @@ async def crm_dashboard():
       </div>
     </div>
 
+    <!-- VIEW 5B: OFFICIAL LETTERS (WELCOME, ALLOTMENT, DEMAND) -->
+    <div id="lettersView" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="no-print lg:col-span-5 bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs h-fit">
+        <h2 class="text-base font-extrabold text-[#2B080C] border-b pb-2">📄 Official Letters Generator</h2>
+        <div class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+          <button id="ltBtnWelcome" onclick="setLetterType('welcome')" class="lt-type-btn bg-[#2B080C] text-[#F4E9D8] font-bold py-2 px-2 rounded-lg text-[11px]">Welcome</button>
+          <button id="ltBtnAllotment" onclick="setLetterType('allotment')" class="lt-type-btn text-slate-700 font-bold py-2 px-2 rounded-lg text-[11px]">Allotment</button>
+          <button id="ltBtnDemand" onclick="setLetterType('demand')" class="lt-type-btn text-slate-700 font-bold py-2 px-2 rounded-lg text-[11px]">Demand</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold text-slate-600 mb-1">Select Flat (Auto-fill)</label>
+            <select id="ltFlatSelect" onchange="onLtFlatChange()" class="w-full border rounded-xl px-2.5 py-2 bg-white font-semibold"><option value="">-- Choose Flat --</option></select>
+          </div>
+          <div><label class="block font-bold text-slate-600 mb-1">Date</label><input id="ltDate" oninput="renderLetter()" type="date" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Reference No.</label><input id="ltRefNo" oninput="renderLetter()" type="text" value="AVS/WL/2026/001" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Mobile Number</label><input id="ltPhone" oninput="renderLetter()" type="tel" placeholder="10-digit mobile" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        </div>
+        <div><label class="block font-bold text-slate-600 mb-1">Customer Full Name (Mr. / Mrs. / Ms.)</label><input id="ltName" oninput="renderLetter()" type="text" placeholder="e.g. Mr. Rahul Patil" class="w-full border rounded-xl px-2.5 py-2 font-semibold" /></div>
+        <div><label class="block font-bold text-slate-600 mb-1">Customer Address</label><input id="ltAddress" oninput="renderLetter()" type="text" placeholder="e.g. Chinchwad, Pune - 411033" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Flat No.</label><input id="ltFlatNo" oninput="renderLetter()" type="text" value="103" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Floor</label><input id="ltFloor" oninput="renderLetter()" type="text" value="1st Floor" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Carpet (sq.ft)</label><input id="ltCarpet" oninput="renderLetter()" type="number" value="640" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Configuration / Type</label><input id="ltConfig" oninput="renderLetter()" type="text" value="2 BHK" class="w-full border rounded-xl px-2.5 py-2" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Agreement Value (₹)</label><input id="ltAgVal" oninput="renderLetter()" type="number" value="7344000" class="w-full border border-emerald-400 bg-emerald-50/40 rounded-xl px-2.5 py-2 font-bold" /></div>
+        </div>
+        <div id="ltBookingFields" class="grid grid-cols-2 gap-2.5">
+          <div><label class="block font-bold text-slate-600 mb-1">Booking Amount Paid (₹)</label><input id="ltPaidAmt" oninput="renderLetter()" type="number" value="100000" class="w-full border rounded-xl px-2.5 py-2 font-bold" /></div>
+          <div><label class="block font-bold text-slate-600 mb-1">Receipt / Payment Ref.</label><input id="ltPayRef" oninput="renderLetter()" type="text" placeholder="e.g. AVS-2026-001" class="w-full border rounded-xl px-2.5 py-2" /></div>
+        </div>
+        <div id="ltDemandFields" class="hidden bg-amber-50 border border-amber-300 rounded-xl p-3 space-y-2.5">
+          <p class="text-[11px] font-extrabold text-[#2B080C]">💰 Demand Stage Details</p>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Completed Milestone / Stage</label>
+            <select id="ltMilestone" onchange="onLtMilestoneChange()" class="w-full border rounded-xl px-2.5 py-2 bg-white font-semibold">
+              <option value="10">1. At the time of Booking (10%)</option>
+              <option value="20">2. On Execution &amp; Registration of Agreement (20%)</option>
+              <option value="10">3. Completion of Basement &amp; Plinth (10%)</option>
+              <option value="10">4. Completion of 3rd Floor Slab (10%)</option>
+              <option value="10">5. Completion of 6th Floor Slab (10%)</option>
+              <option value="10">6. Completion of 9th Floor Slab (10%)</option>
+              <option value="10">7. Completion of 12th Floor Slab (10%)</option>
+              <option value="5">8. Completion of Brick work &amp; Plaster work (5%)</option>
+              <option value="5">9. Completion of Tiles work (5%)</option>
+              <option value="5">10. Completion of Sanitary, Lifts, Plumbing work (5%)</option>
+              <option value="5">11. At the time of Possession (5%)</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div><label class="block text-[10px] font-bold text-slate-700 mb-1">Stage %</label><input id="ltStagePct" oninput="renderLetter()" type="number" value="10" step="0.5" class="w-full border rounded-xl px-2 py-1.5 font-bold bg-white" /></div>
+            <div><label class="block text-[10px] font-bold text-slate-700 mb-1">GST %</label><input id="ltGstPct" oninput="renderLetter()" type="number" value="5" step="0.5" class="w-full border rounded-xl px-2 py-1.5 font-bold bg-white" /></div>
+            <div><label class="block text-[10px] font-bold text-slate-700 mb-1">Due Date</label><input id="ltDueDate" oninput="renderLetter()" type="date" class="w-full border rounded-xl px-2 py-1.5 bg-white" /></div>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 pt-2 border-t">
+          <button onclick="sendLetterWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-3 rounded-xl">💬 Send on WhatsApp</button>
+          <button onclick="printSection('letter')" class="bg-[#2B080C] hover:bg-[#400F14] text-[#F4E9D8] font-bold py-2.5 px-3 rounded-xl">🖨️ Print / PDF</button>
+        </div>
+      </div>
+
+      <!-- Printable Official Letter Preview -->
+      <div id="letterPrintArea" class="lg:col-span-7 bg-[#FCF9F4] rounded-xl shadow-md border-2 border-[#2B080C] overflow-hidden">
+        <div class="bg-[#2B080C] text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-[#C89B3C]">
+          <img src="/assets/avisha-logo.png" class="h-11 object-contain" />
+          <div class="text-center px-2">
+            <h3 id="ltBannerTitle" class="text-lg font-extrabold tracking-widest text-white">WELCOME LETTER</h3>
+            <p class="text-[9px] font-semibold tracking-wider text-[#F4E9D8] uppercase mt-0.5">AVISHA – WER1 GROUP | CHINCHWAD, PUNE – 411033</p>
+          </div>
+          <img src="/assets/wer1-logo.png" class="h-10 object-contain" />
+        </div>
+        <div class="bg-[#F4E9D8] text-[#2B080C] px-4 py-1.5 flex justify-between items-center text-[10px] font-extrabold border-b border-[#B59B82]">
+          <span>PROJECT BY: SHREENATH BHAVANA DEVELOPERS</span>
+          <span>ENQUIRY: 9130109252 / 8975462525</span>
+        </div>
+        <div id="ltBodyContent" class="p-6 text-[11.5px] leading-relaxed text-[#2B080C] bg-white space-y-3 min-h-[520px]"></div>
+        <div class="bg-[#2B080C] text-[#F4E9D8] px-4 py-1.5 flex justify-between text-[9.5px] font-semibold">
+          <span>MahaRERA: PR1260002602876</span>
+          <span>Survey No. 269/1, Bhoir Colony, Chinchwad, Pune - 411033</span>
+        </div>
+      </div>
+    </div>
+
     <!-- VIEW 6: LIVE WHATSAPP CHAT INBOX -->
     <div id="chatView" class="no-print hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
       <div class="border-r border-slate-200 flex flex-col bg-slate-50">
@@ -1468,7 +1562,7 @@ async def crm_dashboard():
           <div><p id="activeChatName" class="font-bold text-sm">Select a customer chat</p><p id="activeChatPhone" class="text-[11px] text-emerald-200">Live WhatsApp Cloud Inbox</p></div>
           <button id="botToggleBtn" onclick="toggleBotForActive()" class="hidden text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950">Bot: Active</button>
         </div>
-        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[50vh]"><p class="text-center text-xs text-slate-500 mt-10">डाव्या यादीतून कस्टमर निवडा.</p></div>
+        <div id="chatMessages" class="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[50vh]"><p class="text-center text-xs text-slate-500 mt-10">Select a customer from the left list to view messages.</p></div>
         <div class="px-2.5 py-2 bg-slate-200/80 border-t flex gap-1.5 overflow-x-auto">
           <button onclick="sendQuickBrochure()" class="shrink-0 bg-emerald-700 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-full">📄 Send Brochure</button>
           <button onclick="sendQuickText('location')" class="shrink-0 bg-white border text-[11px] font-semibold px-2.5 py-1.5 rounded-full">📍 Location</button>
@@ -1581,6 +1675,9 @@ async def crm_dashboard():
   ];
 
   document.getElementById("rcDate").valueAsDate = new Date();
+  document.getElementById("ltDate").valueAsDate = new Date();
+  (function(){ const dd = new Date(); dd.setDate(dd.getDate() + 10); document.getElementById("ltDueDate").valueAsDate = dd; })();
+  let currentLetterType = "welcome";
   document.getElementById("outCsDate").innerText = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
   if (crmPwd) verifyAndStart(crmPwd);
@@ -1613,9 +1710,9 @@ async def crm_dashboard():
 
   function printSection(mode) {
     const oldTitle = document.title;
-    document.title = mode === "receipt" ? "Avisha_Payment_Receipt" : "Avisha_Cost_Sheet";
-    document.body.classList.remove("print-costsheet", "print-receipt");
-    document.body.classList.add(mode === "receipt" ? "print-receipt" : "print-costsheet");
+    document.title = mode === "receipt" ? "Avisha_Payment_Receipt" : (mode === "letter" ? ("Avisha_" + currentLetterType + "_Letter") : "Avisha_Cost_Sheet");
+    document.body.classList.remove("print-costsheet", "print-receipt", "print-letter");
+    document.body.classList.add(mode === "receipt" ? "print-receipt" : (mode === "letter" ? "print-letter" : "print-costsheet"));
     window.print();
     setTimeout(() => { document.title = oldTitle; }, 500);
   }
@@ -1631,7 +1728,7 @@ async def crm_dashboard():
       document.getElementById("loginBox").classList.add("hidden");
       document.getElementById("crmApp").classList.remove("hidden");
       allLeads = ((await res.json()).leads || []).map(normalizeLead);
-      updateStatsAndCharts(); renderLeads(); loadChats(); loadCallingList(); loadInventory(); calcCostSheet(); renderReceipt();
+      updateStatsAndCharts(); renderLeads(); loadChats(); loadCallingList(); loadInventory(); calcCostSheet(); renderReceipt(); renderLetter();
       setInterval(loadChats, 5000);
     } else document.getElementById("loginErr").classList.remove("hidden");
   }
@@ -1643,11 +1740,12 @@ async def crm_dashboard():
   }
 
   function switchTab(tab) {
-    ["leadsView", "callingView", "inventoryView", "costsheetView", "receiptView", "chatView"].forEach(id => document.getElementById(id).classList.add("hidden"));
+    ["leadsView", "callingView", "inventoryView", "costsheetView", "receiptView", "lettersView", "chatView"].forEach(id => document.getElementById(id).classList.add("hidden"));
     if (tab === "calling") { document.getElementById("callingView").classList.remove("hidden"); loadCallingList(); }
     else if (tab === "inventory") { document.getElementById("inventoryView").classList.remove("hidden"); loadInventory(); }
     else if (tab === "costsheet") { document.getElementById("costsheetView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); calcCostSheet(); }
     else if (tab === "receipt") { document.getElementById("receiptView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); renderReceipt(); }
+    else if (tab === "letters") { document.getElementById("lettersView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); renderLetter(); }
     else if (tab === "chat") { document.getElementById("chatView").classList.remove("hidden"); loadChats(); }
     else document.getElementById("leadsView").classList.remove("hidden");
   }
@@ -1655,7 +1753,7 @@ async def crm_dashboard():
   // --- COST SHEET ---
   function populateFlatDropdowns() {
     const opts = `<option value="">-- Choose Flat --</option>` + allInventory.map(f => `<option value="${f.flat_no}">Flat ${f.flat_no} (${f.config} • ${f.carpet} sq.ft • ${f.status})</option>`).join("");
-    ["csFlatSelect", "rcFlatSelect"].forEach(id => {
+    ["csFlatSelect", "rcFlatSelect", "ltFlatSelect"].forEach(id => {
       const sel = document.getElementById(id);
       const cur = sel.value; sel.innerHTML = opts; if (cur) sel.value = cur;
     });
@@ -1893,6 +1991,164 @@ async def crm_dashboard():
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank");
   }
 
+
+  // --- OFFICIAL LETTERS (WELCOME / ALLOTMENT / DEMAND) ---
+  function setLetterType(t) {
+    currentLetterType = t;
+    const map = { welcome: "ltBtnWelcome", allotment: "ltBtnAllotment", demand: "ltBtnDemand" };
+    Object.entries(map).forEach(([k, id]) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      if (k === t) { btn.className = "lt-type-btn bg-[#2B080C] text-[#F4E9D8] font-bold py-2 px-2 rounded-lg text-[11px]"; }
+      else { btn.className = "lt-type-btn text-slate-700 font-bold py-2 px-2 rounded-lg text-[11px]"; }
+    });
+    document.getElementById("ltDemandFields").classList.toggle("hidden", t !== "demand");
+    document.getElementById("ltBookingFields").classList.toggle("hidden", t === "demand");
+    const refPrefix = t === "allotment" ? "AL" : (t === "demand" ? "DL" : "WL");
+    document.getElementById("ltRefNo").value = `AVS/${refPrefix}/2026/001`;
+    document.getElementById("ltBannerTitle").innerText = t === "allotment" ? "ALLOTMENT LETTER" : (t === "demand" ? "DEMAND LETTER" : "WELCOME LETTER");
+    renderLetter();
+  }
+
+  function onLtFlatChange() {
+    const flat = allInventory.find(f => String(f.flat_no) === String(document.getElementById("ltFlatSelect").value));
+    if (!flat) return;
+    document.getElementById("ltFlatNo").value = flat.flat_no;
+    document.getElementById("ltFloor").value = flat.floor || "1st Floor";
+    document.getElementById("ltConfig").value = flat.config || "2 BHK";
+    document.getElementById("ltCarpet").value = parseInt(flat.carpet) || 640;
+    if (flat.buyer_name) document.getElementById("ltName").value = flat.buyer_name;
+    if (flat.buyer_phone) document.getElementById("ltPhone").value = flat.buyer_phone;
+    renderLetter();
+  }
+
+  function onLtMilestoneChange() {
+    const sel = document.getElementById("ltMilestone");
+    document.getElementById("ltStagePct").value = sel.value || 10;
+    renderLetter();
+  }
+
+  function renderLetter() {
+    const box = document.getElementById("ltBodyContent");
+    if (!box) return;
+    const rawDate = document.getElementById("ltDate").value;
+    const dtStr = rawDate ? new Date(rawDate).toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" }) : "";
+    const refNo = document.getElementById("ltRefNo").value.trim() || "AVS/2026/001";
+    const name = document.getElementById("ltName").value.trim() || "Valued Customer";
+    const phone = document.getElementById("ltPhone").value.trim() || "";
+    const addr = document.getElementById("ltAddress").value.trim() || "Pune, Maharashtra";
+    const flatNo = document.getElementById("ltFlatNo").value.trim() || "103";
+    const floor = document.getElementById("ltFloor").value.trim() || "1st Floor";
+    const cfg = document.getElementById("ltConfig").value.trim() || "2 BHK";
+    const carpet = Number(document.getElementById("ltCarpet").value) || 640;
+    const agVal = Number(document.getElementById("ltAgVal").value) || 0;
+    const paidAmt = Number(document.getElementById("ltPaidAmt").value) || 0;
+    const payRef = document.getElementById("ltPayRef").value.trim() || "—";
+
+    const headerBlock = `
+      <div class="flex justify-between items-start text-[10.5px] border-b border-[#D9CCB9] pb-2">
+        <div><strong>Ref. No.:</strong> ${refNo}</div>
+        <div><strong>Date:</strong> ${dtStr}</div>
+      </div>
+      <div class="text-[11px]">
+        <p class="font-bold">To,</p>
+        <p class="font-extrabold text-[12px]">${name}</p>
+        <p>${addr}</p>
+        ${phone ? `<p>Mobile: ${phone}</p>` : ""}
+      </div>`;
+
+    const signBlock = `
+      <div class="pt-6 flex justify-between items-end text-[10.5px]">
+        <div>
+          <p class="text-[9.5px] text-slate-600">Site: Survey No. 269/1, Bhoir Colony, Chinchwad, Pune - 411033</p>
+          <p class="text-[9.5px] text-slate-600">Email: enquiry@wer1group.in | Web: wer1group.in</p>
+        </div>
+        <div class="text-right">
+          <p class="font-bold text-[#2B080C]">For SHREENATH BHAVANA DEVELOPERS</p>
+          <div class="h-10"></div>
+          <p class="border-t border-[#2B080C] pt-1 font-bold">Authorised Signatory</p>
+        </div>
+      </div>`;
+
+    if (currentLetterType === "welcome") {
+      box.innerHTML = `${headerBlock}
+        <p class="bg-[#F4E9D8] px-3 py-1.5 rounded font-extrabold text-[11px] border-l-4 border-[#2B080C]">Subject: Welcome to the AVISHA Family – Flat No. ${flatNo}</p>
+        <p>Dear <strong>${name}</strong>,</p>
+        <p>Warm greetings from <strong>Shreenath Bhavana Developers (WER1 Group)</strong>!</p>
+        <p>We are delighted to welcome you to the <strong>AVISHA</strong> family. Thank you for choosing <strong>Flat No. ${flatNo}</strong> (${cfg}, RERA Carpet Area: <strong>${carpet} sq.ft.</strong>) on the <strong>${floor}</strong> at our prestigious residential project <strong>AVISHA</strong>, situated at Bhoir Colony, Chinchwad, Pune – 411033 (MahaRERA Reg. No.: <strong>PR1260002602876</strong>).</p>
+        <div class="border border-[#D9CCB9] bg-[#FCF9F4] rounded-lg p-3 text-[10.5px] grid grid-cols-2 gap-1.5">
+          <div><strong>Unit / Flat No.:</strong> ${flatNo} (${floor})</div>
+          <div><strong>Configuration:</strong> ${cfg}</div>
+          <div><strong>RERA Carpet Area:</strong> ${carpet} sq.ft.</div>
+          <div><strong>Booking Amt. Received:</strong> ${fmtINR(paidAmt)}/-</div>
+        </div>
+        <p>We acknowledge receipt of your booking amount of <strong>${fmtINR(paidAmt)}/-</strong> (Ref: ${payRef}). Our sales and customer relationship team will be happy to assist you through every step—from agreement registration to home loan coordination and possession.</p>
+        <p>Once again, congratulations on your new home, and welcome to graceful living at <strong>AVISHA</strong>.</p>
+        ${signBlock}`;
+      return `🏠 *WELCOME TO AVISHA!*\n_Shreenath Bhavana Developers • WER1 Group_\n\nDear *${name}*,\nCongratulations on booking *Flat No. ${flatNo}* (${cfg}, ${carpet} sq.ft., ${floor}) at *AVISHA*, Chinchwad, Pune.\n• Booking Amount Received: *${fmtINR(paidAmt)}/-* (Ref: ${payRef})\n• MahaRERA: PR1260002602876\n\nOur team will assist you with agreement registration and next steps. Welcome to the AVISHA family! 🙏`;
+    }
+
+    if (currentLetterType === "allotment") {
+      box.innerHTML = `${headerBlock}
+        <p class="bg-[#F4E9D8] px-3 py-1.5 rounded font-extrabold text-[11px] border-l-4 border-[#2B080C]">Subject: Letter of Allotment – Flat No. ${flatNo}, ${floor}, AVISHA</p>
+        <p>Dear <strong>${name}</strong>,</p>
+        <p>With reference to your booking application and payment of <strong>${fmtINR(paidAmt)}/-</strong> (Ref: ${payRef}), we are pleased to formally allot to you the following residential unit in our project <strong>AVISHA</strong>, registered under MahaRERA No. <strong>PR1260002602876</strong>:</p>
+        <table class="w-full text-[10.5px] border border-[#B59B82] border-collapse">
+          <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-1.5 text-left border border-[#5c2b30]">Particulars</th><th class="p-1.5 text-left border border-[#5c2b30]">Details</th></tr>
+          <tr><td class="p-1.5 border border-[#D9CCB9] font-bold">Project Name</td><td class="p-1.5 border border-[#D9CCB9]">AVISHA (Bhoir Colony, Chinchwad, Pune – 411033)</td></tr>
+          <tr class="bg-[#FCF9F4]"><td class="p-1.5 border border-[#D9CCB9] font-bold">Unit / Flat No. &amp; Floor</td><td class="p-1.5 border border-[#D9CCB9]">Flat No. ${flatNo}, ${floor}</td></tr>
+          <tr><td class="p-1.5 border border-[#D9CCB9] font-bold">Configuration &amp; Carpet Area</td><td class="p-1.5 border border-[#D9CCB9]">${cfg} – ${carpet} sq.ft. (RERA Carpet)</td></tr>
+          <tr class="bg-[#FCF9F4]"><td class="p-1.5 border border-[#D9CCB9] font-bold">Agreed Consideration Value</td><td class="p-1.5 border border-[#D9CCB9] font-extrabold">${fmtINR(agVal)}/- (${numberToIndianWords(agVal)})</td></tr>
+          <tr><td class="p-1.5 border border-[#D9CCB9] font-bold">Booking Amount Received</td><td class="p-1.5 border border-[#D9CCB9] font-bold">${fmtINR(paidAmt)}/- (Ref: ${payRef})</td></tr>
+        </table>
+        <p class="text-[10px] leading-snug"><strong>Key Terms:</strong> (1) Stamp Duty, Registration, GST, Legal, and Maintenance charges (₹50,000/- at possession) are payable extra as applicable. (2) Agreement for Sale shall be executed and registered within 30 days of booking. (3) TDS @1% is applicable on agreement value of ₹50 Lakh and above. (4) This allotment is strictly subject to timely payment of stage-wise instalments and execution of the registered Agreement for Sale.</p>
+        ${signBlock}`;
+      return `📄 *ALLOTMENT LETTER — AVISHA*\n_Shreenath Bhavana Developers • WER1 Group_\n\nDear *${name}*,\nRef: ${refNo} | Date: ${dtStr}\nWe are pleased to allot *Flat No. ${flatNo}* (${floor}, ${cfg}, ${carpet} sq.ft.) at *AVISHA*, Chinchwad, Pune.\n• Agreement Value: *${fmtINR(agVal)}/-*\n• Booking Received: *${fmtINR(paidAmt)}/-* (Ref: ${payRef})\n• MahaRERA: PR1260002602876\n\nPlease complete Agreement for Sale registration within 30 days. Contact: 9130109252 / 8975462525.`;
+    }
+
+    // Demand Letter
+    const mSel = document.getElementById("ltMilestone");
+    const mText = mSel ? mSel.options[mSel.selectedIndex].text : "1. At the time of Booking (10%)";
+    const stagePct = Number(document.getElementById("ltStagePct").value) || 0;
+    const gstPct = Number(document.getElementById("ltGstPct").value) || 5;
+    const dueRaw = document.getElementById("ltDueDate").value;
+    const dueStr = dueRaw ? new Date(dueRaw).toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" }) : "Within 10 days";
+    const stageAmt = Math.round(agVal * stagePct / 100);
+    const gstAmt = Math.round(stageAmt * gstPct / 100);
+    const totalDue = stageAmt + gstAmt;
+
+    box.innerHTML = `${headerBlock}
+      <p class="bg-[#F4E9D8] px-3 py-1.5 rounded font-extrabold text-[11px] border-l-4 border-[#2B080C]">Subject: Payment Demand Notice – Flat No. ${flatNo} (${stagePct}% Stage)</p>
+      <p>Dear <strong>${name}</strong>,</p>
+      <p>We are pleased to inform you that construction work at <strong>AVISHA</strong> (Bhoir Colony, Chinchwad, Pune) has reached the milestone: <strong>${mText}</strong>.</p>
+      <p>As per the agreed Construction-Linked Payment Plan for <strong>Flat No. ${flatNo}</strong> (${cfg}, Agreement Value: ${fmtINR(agVal)}/-), kindly arrange the following payment on or before <strong>${dueStr}</strong>:</p>
+      <table class="w-full text-[10.5px] border border-[#B59B82] border-collapse">
+        <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-1.5 text-left border border-[#5c2b30]">Description</th><th class="p-1.5 text-right border border-[#5c2b30]">Amount (₹)</th></tr>
+        <tr><td class="p-1.5 border border-[#D9CCB9]">Stage Instalment – ${mText}</td><td class="p-1.5 border border-[#D9CCB9] text-right font-bold">${fmtINR(stageAmt)}/-</td></tr>
+        <tr class="bg-[#FCF9F4]"><td class="p-1.5 border border-[#D9CCB9]">GST @ ${gstPct}% on Stage Amount</td><td class="p-1.5 border border-[#D9CCB9] text-right font-bold">${fmtINR(gstAmt)}/-</td></tr>
+        <tr class="bg-[#F4E9D8] font-extrabold text-[#2B080C]"><td class="p-1.5 border border-[#D9CCB9]">TOTAL AMOUNT PAYABLE</td><td class="p-1.5 border border-[#D9CCB9] text-right">${fmtINR(totalDue)}/-</td></tr>
+      </table>
+      <p class="text-[10.5px]"><strong>In Words:</strong> <em>${numberToIndianWords(totalDue)}</em></p>
+      <p class="text-[10px]">All payments strictly in favour of <strong>"SHREENATH BHAVANA DEVELOPERS"</strong> via Cheque / DD / NEFT / RTGS. Please share the payment confirmation (UTR / Cheque details) with our office to issue an official receipt.</p>
+      ${signBlock}`;
+    return `📢 *PAYMENT DEMAND NOTICE — AVISHA*\n_Shreenath Bhavana Developers • WER1 Group_\n\nDear *${name}*,\nRef: ${refNo} | Flat No. *${flatNo}* (${cfg})\nConstruction milestone reached: *${mText}*\n\n• Stage Amount (${stagePct}%): ${fmtINR(stageAmt)}/-\n• GST (${gstPct}%): ${fmtINR(gstAmt)}/-\n💰 *TOTAL PAYABLE: ${fmtINR(totalDue)}/-*\n📅 *Due Date:* ${dueStr}\n\nAll payments strictly in favour of *SHREENATH BHAVANA DEVELOPERS*. Contact: 9130109252 / 8975462525.`;
+  }
+
+  async function sendLetterWhatsApp() {
+    const phone = cleanInPhoneJs(document.getElementById("ltPhone").value);
+    if (phone.length < 12) return alert("Enter valid 10-digit Customer Mobile Number.");
+    const msg = renderLetter();
+    try {
+      const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone, name: document.getElementById("ltName").value || "Client", message: msg }) });
+      const data = await res.json();
+      if (res.ok && data.status === "sent") {
+        alert("✅ Letter sent via WhatsApp Bot!");
+        return;
+      }
+    } catch (e) {}
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank");
+  }
+
   // --- SEPARATE CALLING_LIST ---
   async function loadCallingList() {
     if (!crmPwd) return;
@@ -1965,8 +2221,8 @@ async def crm_dashboard():
     document.getElementById("invHold").innerText = allInventory.filter(f => f.status === "Hold").length;
     document.getElementById("invBooked").innerText = allInventory.filter(f => f.status === "Booked").length;
     const typeDefs = [
-      { key: "619", label: "2 BHK (619 sq.ft)", sub: "Regular 2 BHK" },
-      { key: "640", label: "2 BHK (640 sq.ft)", sub: "Motha 2 BHK" },
+      { key: "619", label: "2 BHK (619 sq.ft)", sub: "2 BHK (Type A)" },
+      { key: "640", label: "2 BHK (640 sq.ft)", sub: "2 BHK (Type B)" },
       { key: "805", label: "2.5 BHK (805 sq.ft)", sub: "2.5 BHK" },
       { key: "983", label: "3 BHK (983 sq.ft)", sub: "3 BHK" }
     ];
@@ -1985,9 +2241,9 @@ async def crm_dashboard():
             <span class="text-[10px] font-extrabold bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded-md">Total: ${tot}</span>
           </div>
           <div class="grid grid-cols-3 gap-1 text-center text-[10px] font-bold">
-            <div class="bg-rose-100 text-rose-700 rounded-lg py-1"><span class="block text-sm font-extrabold">${booked}</span>Gele</div>
+            <div class="bg-rose-100 text-rose-700 rounded-lg py-1"><span class="block text-sm font-extrabold">${booked}</span>Sold</div>
             <div class="bg-amber-100 text-amber-800 rounded-lg py-1"><span class="block text-sm font-extrabold">${hold}</span>Hold</div>
-            <div class="bg-emerald-100 text-emerald-700 rounded-lg py-1"><span class="block text-sm font-extrabold">${avail}</span>Rahile</div>
+            <div class="bg-emerald-100 text-emerald-700 rounded-lg py-1"><span class="block text-sm font-extrabold">${avail}</span>Available</div>
           </div>
         </div>`;
       }).join("");
