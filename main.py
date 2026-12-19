@@ -1216,6 +1216,21 @@ async def crm_dashboard():
           <div><label class="block font-bold text-slate-600 mb-1">Reg. Charges (₹)</label><input id="csReg" oninput="calcCostSheet()" type="number" value="30000" class="w-full border rounded-xl px-2.5 py-2" /></div>
           <div><label class="block font-bold text-slate-600 mb-1">GST (%)</label><input id="csGstPct" oninput="calcCostSheet()" type="number" value="5" step="0.5" class="w-full border rounded-xl px-2.5 py-2" /></div>
         </div>
+        <!-- Easy Negotiation / Discount Box -->
+        <div class="bg-amber-50 border border-amber-300 rounded-xl p-2.5 space-y-2">
+          <p class="text-[11px] font-extrabold text-[#2B080C]">🎯 Easy Discount / Final Price (Negotiation)</p>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-700 mb-1">Discount on Agreement (₹)</label>
+              <input id="csDiscount" oninput="onCsDiscountInput()" type="number" value="0" placeholder="e.g. 200000" class="w-full border border-amber-400 bg-white rounded-xl px-2.5 py-1.5 font-bold text-rose-700" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-700 mb-1">OR Final Total With Tax (₹)</label>
+              <input id="csTargetTotal" oninput="onCsTargetTotalInput()" type="number" placeholder="e.g. 7800000" class="w-full border border-emerald-500 bg-white rounded-xl px-2.5 py-1.5 font-bold text-emerald-800" />
+            </div>
+          </div>
+          <p class="text-[10px] text-slate-600">Agreement madhun 2L kami karayche astil tar davya box madhe <strong>200000</strong> taka; kinva direct final all-inclusive price (ud. <strong>7800000</strong>) ujvya box madhe taka — Agreement Value &amp; Tax aapoaap adjust hotil.</p>
+        </div>
         <div class="flex flex-wrap gap-2 pt-2 border-t">
           <button onclick="sendCostSheetWhatsApp()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-3 rounded-xl">💬 Send on WhatsApp</button>
           <button onclick="copyCostSheetText()" class="bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold py-2.5 px-3 rounded-xl">📋 Copy</button>
@@ -1625,6 +1640,8 @@ async def crm_dashboard():
     document.getElementById("csCarpet").value = area;
     document.getElementById("csRate").value = 11475;
     document.getElementById("csFloorRise").value = 0;
+    document.getElementById("csDiscount").value = 0;
+    document.getElementById("csTargetTotal").value = "";
     calcCostSheet();
   }
   function onCsFlatChange() {
@@ -1632,19 +1649,19 @@ async def crm_dashboard():
     document.getElementById("csFlatNo").value = flat.flat_no;
     document.getElementById("csConfig").value = flat.config || "2 BHK";
     document.getElementById("csCarpet").value = parseInt(flat.carpet) || 640;
+    document.getElementById("csDiscount").value = 0;
+    document.getElementById("csTargetTotal").value = "";
     if (flat.buyer_name) document.getElementById("csCustName").value = flat.buyer_name;
     if (flat.buyer_phone) document.getElementById("csCustPhone").value = flat.buyer_phone;
     calcCostSheet();
   }
-  function openCostSheetForEditingFlat() {
-    const flat = allInventory.find(f => f.row_index === editingFlatRow);
-    closeInvModal(); switchTab("costsheet");
-    if (flat) { document.getElementById("csFlatSelect").value = flat.flat_no; onCsFlatChange(); }
+  function onCsDiscountInput() {
+    document.getElementById("csTargetTotal").value = "";
+    calcCostSheet();
   }
-  function calcCostSheet() {
-    const client = document.getElementById("csCustName").value.trim() || "Valued Customer";
-    const flatNo = document.getElementById("csFlatNo").value.trim() || "-";
-    const cfg = document.getElementById("csConfig").value.trim() || "2 BHK";
+  function onCsTargetTotalInput() {
+    const target = Number(document.getElementById("csTargetTotal").value) || 0;
+    if (target <= 0) { calcCostSheet(); return; }
     const carpet = Number(document.getElementById("csCarpet").value) || 0;
     const rate = Number(document.getElementById("csRate").value) || 11475;
     const fr = Number(document.getElementById("csFloorRise").value) || 0;
@@ -1652,8 +1669,30 @@ async def crm_dashboard():
     const reg = Number(document.getElementById("csReg").value) || 0;
     const gstPct = Number(document.getElementById("csGstPct").value) || 0;
     const legal = Number(document.getElementById("csLegal").value) || 0;
+    const baseAg = Math.round(carpet * rate + fr);
+    const reqAg = Math.round((target - reg - legal) / (1 + (stampPct + gstPct) / 100));
+    document.getElementById("csDiscount").value = Math.max(0, baseAg - reqAg);
+    calcCostSheet(reqAg);
+  }
+  function openCostSheetForEditingFlat() {
+    const flat = allInventory.find(f => f.row_index === editingFlatRow);
+    closeInvModal(); switchTab("costsheet");
+    if (flat) { document.getElementById("csFlatSelect").value = flat.flat_no; onCsFlatChange(); }
+  }
+  function calcCostSheet(overrideAgVal) {
+    const client = document.getElementById("csCustName").value.trim() || "Valued Customer";
+    const flatNo = document.getElementById("csFlatNo").value.trim() || "-";
+    const cfg = document.getElementById("csConfig").value.trim() || "2 BHK";
+    const carpet = Number(document.getElementById("csCarpet").value) || 0;
+    const rate = Number(document.getElementById("csRate").value) || 11475;
+    const fr = Number(document.getElementById("csFloorRise").value) || 0;
+    const disc = Number(document.getElementById("csDiscount").value) || 0;
+    const stampPct = Number(document.getElementById("csStampPct").value) || 0;
+    const reg = Number(document.getElementById("csReg").value) || 0;
+    const gstPct = Number(document.getElementById("csGstPct").value) || 0;
+    const legal = Number(document.getElementById("csLegal").value) || 0;
 
-    const agVal = Math.round(carpet * rate + fr);
+    const agVal = (typeof overrideAgVal === "number" && overrideAgVal > 0) ? overrideAgVal : Math.max(0, Math.round(carpet * rate + fr - disc));
     const stamp = Math.round(agVal * (stampPct / 100));
     const gst = Math.round(agVal * (gstPct / 100));
     const total = agVal + stamp + reg + gst + legal;
