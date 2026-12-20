@@ -28,6 +28,9 @@ CRM_PASSWORD = os.getenv("CRM_PASSWORD", "avisha7121")
 ADMIN_ALERT_PHONE = os.getenv("ADMIN_ALERT_PHONE", "")
 DAILY_REPORT_PHONES = os.getenv("DAILY_REPORT_PHONES", "")
 DAILY_BACKUP_FOLDER = os.getenv("DAILY_BACKUP_FOLDER", "Avisha Daily Backups")
+ERP_SHEET_WEBHOOK_URL = os.getenv("ERP_SHEET_WEBHOOK_URL", "")
+ERP_ADMIN_PHONES = os.getenv("ERP_ADMIN_PHONES", "918975462525,919130109252")
+ERP_COMMANDS = ("IN ", "OUT ", "PAY ", "EXP ", "SALE ", "DEMAND ", "CONT ")
 
 def _resolve_chat_db_path() -> str:
     env_path = os.getenv("CHAT_DB_PATH", "").strip()
@@ -144,34 +147,24 @@ def short_ist_time():
     return datetime.now(IST).strftime("%I:%M %p")
 
 
-_bg_tasks = set()
-
-
 async def save_chat_to_sheet_bg(phone: str, name: str, sender: str, text: str, ts: str):
     if not GOOGLE_SHEET_WEBHOOK_URL:
-        print("CHAT SYNC: GOOGLE_SHEET_WEBHOOK_URL is not set")
         return
-    payload = {
-        "action": "log_chat",
-        "timestamp": ts,
-        "phone": phone,
-        "name": name or "WhatsApp Lead",
-        "sender": sender,
-        "message": text,
-    }
-    for attempt in range(3):
-        try:
-            async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-                resp = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json=payload)
-            body = resp.text[:200]
-            # Apps Script returns an HTML page (login/error) with status 200 when something is wrong
-            if resp.status_code == 200 and not body.lstrip().startswith("<") and '"error"' not in body.lower():
-                return
-            print(f"CHAT SYNC bad response (try {attempt + 1}) {resp.status_code}: {body}")
-        except Exception as e:
-            print(f"CHAT SYNC error (try {attempt + 1}):", repr(e))
-        await asyncio.sleep(2 * (attempt + 1))
-    print("CHAT SYNC FAILED after 3 tries:", phone, sender, text[:60])
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            await client.post(
+                GOOGLE_SHEET_WEBHOOK_URL,
+                json={
+                    "action": "log_chat",
+                    "timestamp": ts,
+                    "phone": phone,
+                    "name": name or "WhatsApp Lead",
+                    "sender": sender,
+                    "message": text,
+                },
+            )
+    except Exception as e:
+        print("Chat log sync error:", e)
 
 
 def log_chat_message(phone: str, name: str, sender: str, text: str, persist: bool = True):
@@ -207,9 +200,7 @@ def log_chat_message(phone: str, name: str, sender: str, text: str, persist: boo
     if persist:
         try:
             loop = asyncio.get_running_loop()
-            t = loop.create_task(save_chat_to_sheet_bg(clean, thread["name"], sender, text, ts))
-            _bg_tasks.add(t)
-            t.add_done_callback(_bg_tasks.discard)
+            loop.create_task(save_chat_to_sheet_bg(clean, thread["name"], sender, text, ts))
         except RuntimeError:
             pass
 
@@ -244,14 +235,12 @@ async def hydrate_chats_from_sheet():
                 if r.get("name") and r.get("name") != "WhatsApp Lead":
                     thread["name"] = r.get("name")
                 thread["last_seq"] = message_counter
-                _m = {
+                thread["messages"].append({
                     "seq": message_counter,
                     "sender": r.get("sender", "bot"),
                     "text": r.get("message", ""),
                     "time": r.get("timestamp", ""),
-                }
-                if not any(x.get("sender") == _m["sender"] and x.get("text") == _m["text"] and x.get("time") == _m["time"] for x in thread["messages"]):
-                    thread["messages"].append(_m)
+                })
         chats_hydrated = True
     except Exception as e:
         print("Hydrate chats error:", e)
@@ -699,6 +688,23 @@ async def handle_whatsapp_message(request: Request):
 
                     if chat_threads.get(clean_ph, {}).get("bot_paused") and not (button_id.startswith("vdate_") or button_id.startswith("slot_")):
                         continue
+                    # --- AVISHA PROJECT ERP COMMAND ROUTER (Admin/Supervisor Only) ---
+                    erp_admins = [re.sub(r"\D", "", p) for p in ERP_ADMIN_PHONES.split(",") if p.strip()]
+                    if ERP_SHEET_WEBHOOK_URL and clean_ph in erp_admins and text_body.upper().startswith(ERP_COMMANDS):
+                        try:
+                            async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                                erp_res = await client.post(
+                                    ERP_SHEET_WEBHOOK_URL,
+                                    json={"action": "erp_whatsapp", "message": text_body},
+                                )
+                                erp_data = erp_res.json()
+                                reply_txt = erp_data.get("reply", "✅ ERP entry saved!")
+                        except Exception as erp_err:
+                            reply_txt = f"❌ ERP sync error: {erp_err}"
+                        await send_whatsapp_text(from_phone, reply_txt, sender_role="bot", log_to_crm=False)
+                        continue
+                    # -----------------------------------------------------------------
+
                     await process_bot_conversation(from_phone, profile_name, text_body, button_id)
     except Exception as e:
         print("Webhook Error:", e)
@@ -1023,28 +1029,6 @@ async def api_delete_calling(request: Request):
     return {"status": "ok"}
 
 
-@app.get("/api/chats/sync_test")
-async def api_chat_sync_test(pwd: str = Query("")):
-    if pwd != CRM_PASSWORD:
-        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    if not GOOGLE_SHEET_WEBHOOK_URL:
-        return {"ok": False, "problem": "GOOGLE_SHEET_WEBHOOK_URL env var is empty"}
-    out = {"db_path": CHAT_DB_PATH, "threads_in_memory": len(chat_threads)}
-    try:
-        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-            r = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json={
-                "action": "log_chat", "timestamp": now_ist_str(), "phone": "TEST",
-                "name": "sync test", "sender": "system", "message": "ping"})
-            out["post_status"] = r.status_code
-            out["post_body"] = r.text[:300]
-            g = await client.get(f"{GOOGLE_SHEET_WEBHOOK_URL}?action=chats")
-            out["get_status"] = g.status_code
-            out["get_body"] = g.text[:300]
-    except Exception as e:
-        out["error"] = repr(e)
-    return out
-
-
 @app.get("/api/chats")
 async def api_get_chats(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
@@ -1175,12 +1159,11 @@ async def api_update_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    payload = {"action": "update_status", "row": body.get("row")}
-    for src, dst in (("status", "lead_status"), ("temperature", "temperature"), ("budget", "budget"),
-                     ("visit_date", "visit_date"), ("notes", "notes")):
-        if body.get(src) is not None:
-            payload[dst] = body.get(src)
-    return await sync_lead_to_sheet(payload)
+    return await sync_lead_to_sheet({
+        "action": "update_status", "row": body.get("row"), "lead_status": body.get("status"),
+        "temperature": body.get("temperature"), "budget": body.get("budget"),
+        "visit_date": body.get("visit_date"), "notes": body.get("notes"),
+    })
 
 
 @app.post("/api/leads/delete")
@@ -2648,51 +2631,8 @@ async def crm_dashboard():
     document.getElementById("leadsList").innerHTML = filtered.map(l => {
       const ph = (l.phone || "").replace(/\\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
       const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
-      const tmp = l.temperature || "Warm";
-      const tCls = tmp === "Hot" ? "bg-rose-100 text-rose-700" : tmp === "Cold" ? "bg-sky-100 text-sky-700" : "bg-amber-100 text-amber-700";
-      const tIco = tmp === "Hot" ? "🔥" : tmp === "Cold" ? "❄️" : "🌤️";
-      const vis = (l.visit_date && l.visit_date !== "-") ? l.visit_date : "Not scheduled";
-      const nt = (l.notes || "-").replace(/</g, "&lt;");
-      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between gap-2"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source}</span> <span class="text-[10px] font-bold px-2 py-0.5 rounded ${tCls}">${tIco} ${tmp}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700 text-right">${l.requirement || "-"}</span></div><div class="grid grid-cols-2 gap-2"><select onchange="updateLead(${l.row},{status:this.value})" class="border rounded-lg px-2 py-1.5 text-xs font-semibold">${LEAD_STATUSES.map(x => `<option value="${x}" ${x === l.status ? "selected" : ""}>${x}</option>`).join("")}</select><select onchange="updateLead(${l.row},{temperature:this.value})" class="border rounded-lg px-2 py-1.5 text-xs font-semibold"><option value="Hot" ${tmp === "Hot" ? "selected" : ""}>🔥 Hot</option><option value="Warm" ${tmp === "Warm" ? "selected" : ""}>🌤️ Warm</option><option value="Cold" ${tmp === "Cold" ? "selected" : ""}>❄️ Cold</option></select></div><div class="flex justify-between text-xs text-slate-600"><span>💰 ${l.budget || "-"}</span><span>📅 ${vis}</span></div><p class="text-xs text-slate-600">📝 ${nt}</p><div class="flex flex-wrap gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="setLeadVisit(${l.row})" class="bg-indigo-100 text-indigo-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg">📅 Visit</button><button onclick="setLeadBudget(${l.row})" class="bg-indigo-100 text-indigo-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg">💰 Budget</button><button onclick="setLeadNote(${l.row})" class="bg-indigo-100 text-indigo-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg">📝 Note</button><button onclick="remindLead('${ph}','${sn}',${l.row})" class="bg-amber-100 text-amber-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">🔔 Remind</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source} • ${l.status}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
     }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
-  }
-  const LEAD_STATUSES = ["New Lead", "Contacted", "Site Visit Scheduled", "Site Visit Done", "Booked", "Not Interested"];
-  function findLead(row) { return allLeads.find(x => String(x.row) === String(row)); }
-  async function updateLead(row, fields) {
-    const l = findLead(row);
-    if (l) Object.assign(l, fields);
-    renderLeads();
-    try {
-      await fetch("/api/leads/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ pwd: crmPwd, row: row }, fields)) });
-    } catch (e) { alert("Update failed, check internet"); }
-    loadLeads();
-  }
-  function setLeadVisit(row) {
-    const l = findLead(row);
-    const v = prompt("Site visit date & time (e.g. 25 Dec 2026, 3:00 PM)", (l && l.visit_date && l.visit_date !== "-") ? l.visit_date : "");
-    if (v === null) return;
-    const f = { visit_date: v.trim() || "-" };
-    if (v.trim() && l && (l.status === "New Lead" || l.status === "Contacted")) f.status = "Site Visit Scheduled";
-    updateLead(row, f);
-  }
-  function setLeadBudget(row) {
-    const l = findLead(row);
-    const v = prompt("Budget (e.g. 80L - 1 Cr)", (l && l.budget && l.budget !== "-") ? l.budget : "");
-    if (v === null) return;
-    updateLead(row, { budget: v.trim() || "-" });
-  }
-  function setLeadNote(row) {
-    const l = findLead(row);
-    const v = prompt("Note", (l && l.notes && l.notes !== "-") ? l.notes : "");
-    if (v === null) return;
-    updateLead(row, { notes: v.trim() });
-  }
-  async function remindLead(phone, name, row) {
-    const l = findLead(row);
-    if (!confirm("Send WhatsApp message to " + name + "?")) return;
-    const res = await fetch("/api/leads/remind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: phone, name: name, visit_date: (l && l.visit_date) || "-" }) });
-    const d = await res.json().catch(() => ({}));
-    alert(d.status === "sent" ? "Message sent" : "Could not send");
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
