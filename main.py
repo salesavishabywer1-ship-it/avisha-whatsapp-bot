@@ -84,7 +84,7 @@ def log_chat_message(phone: str, name: str, sender: str, text: str, persist: boo
             "messages": [],
         }
     thread = chat_threads[clean]
-    if name and name != "WhatsApp Lead":
+    if name and name not in ("WhatsApp Lead", "Lead", "Client", ""):
         thread["name"] = name
     thread["last_time"] = short_ist_time()
     thread["last_seq"] = message_counter
@@ -127,7 +127,7 @@ async def hydrate_chats_from_sheet():
                         "messages": [],
                     }
                 thread = chat_threads[ph]
-                if r.get("name") and r.get("name") != "WhatsApp Lead":
+                if r.get("name") and r.get("name") not in ("WhatsApp Lead", "Lead", "Client", ""):
                     thread["name"] = r.get("name")
                 thread["last_seq"] = message_counter
                 thread["messages"].append({
@@ -781,11 +781,20 @@ async def api_update_inventory(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    return await sync_lead_to_sheet({
+    res = await sync_lead_to_sheet({
         "action": "update_inventory", "row": body.get("row"), "status": body.get("status"),
         "buyer_name": body.get("buyer_name", ""), "buyer_phone": body.get("buyer_phone", ""),
         "booking_date": body.get("booking_date", ""), "price_token": body.get("price_token", ""), "notes": body.get("notes", ""),
     })
+    await sync_lead_to_sheet({
+        "action": "log_chat",
+        "timestamp": now_ist_str(),
+        "phone": "BOOKING_LOG",
+        "name": f"FlatRow_{body.get('row', '')}",
+        "sender": "system",
+        "message": f"Status: {body.get('status', '')} | Buyer: {body.get('buyer_name', '')} | Date: {body.get('booking_date', '')} | Token: {body.get('price_token', '')}",
+    })
+    return res
 
 
 @app.get("/api/calling-list")
@@ -865,6 +874,20 @@ async def api_get_chats(pwd: str = Query("")):
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
     if not chats_hydrated:
         await hydrate_chats_from_sheet()
+    try:
+        leads = await fetch_leads_from_sheet()
+        lead_name_map = {}
+        for l in leads:
+            ph10 = re.sub(r"\D", "", str(l.get("phone", "")))[-10:]
+            nm = str(l.get("name", "")).strip()
+            if len(ph10) == 10 and nm and nm not in ("WhatsApp Lead", "Lead", "Client"):
+                lead_name_map[ph10] = nm
+        for ph, th in chat_threads.items():
+            ph10 = re.sub(r"\D", "", str(ph))[-10:]
+            if ph10 in lead_name_map and th.get("name") in ("WhatsApp Lead", "Lead", "Client", "", None):
+                th["name"] = lead_name_map[ph10]
+    except Exception:
+        pass
     sorted_threads = sorted(chat_threads.values(), key=lambda x: x.get("last_seq", 0), reverse=True)
     return {"chats": sorted_threads, "latest_seq": message_counter}
 
@@ -1155,7 +1178,7 @@ async def crm_dashboard():
         <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Temp</option><option value="Hot">🔥 Hot</option><option value="Warm">🌤️ Warm</option><option value="Cold">❄️ Cold</option></select>
         <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Status</option><option value="New Lead">New Lead</option><option value="Contacted">Contacted</option><option value="Site Visit Scheduled">Site Visit Scheduled</option><option value="Site Visit Done">Site Visit Done</option><option value="Booked">Booked</option><option value="Not Interested">Not Interested</option></select>
         <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All BHK</option><option value="2 BHK">2 BHK</option><option value="2.5 BHK">2.5 BHK</option><option value="3 BHK">3 BHK</option></select>
-        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="walk">🚶 Walk-in</option><option value="facebook">📘 Facebook</option><option value="instagram">📸 Instagram</option><option value="whatsapp">💬 WhatsApp Bot</option><option value="cp">🤝 CP</option></select>
+        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="walk">🚶 Walk-in</option><option value="facebook">📘 Facebook</option><option value="instagram">📸 Instagram</option><option value="whatsapp">💬 WhatsApp Bot</option><option value="cp">🤝 CP</option><option value="referral">👥 Referral</option></select>
         <button onclick="exportLeadsCSV()" class="bg-sky-600 text-white font-semibold text-xs px-3 py-1.5 rounded-xl">⬇️ Export CSV</button>
       </div>
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
@@ -2182,7 +2205,7 @@ async def crm_dashboard():
           <tr class="bg-[#FCF9F4]"><td class="p-1.5 border border-[#D9CCB9] font-bold">Agreed Consideration Value</td><td class="p-1.5 border border-[#D9CCB9] font-extrabold">${fmtINR(agVal)}/- (${numberToIndianWords(agVal)})</td></tr>
           <tr><td class="p-1.5 border border-[#D9CCB9] font-bold">Booking Amount Received</td><td class="p-1.5 border border-[#D9CCB9] font-bold">${fmtINR(paidAmt)}/- (Ref: ${payRef})</td></tr>
         </table>
-        <p class="text-[10px] leading-snug"><strong>Key Terms:</strong> (1) Stamp Duty, Registration, GST, Legal, and Maintenance charges (Rs. 3/- per sq.ft. + GST for 24 months) are payable extra as applicable. (2) Agreement for Sale shall be executed and registered within 30 days of booking. (3) TDS @1% is applicable on agreement value of ₹50 Lakh and above. (4) This allotment is strictly subject to timely payment of stage-wise instalments and execution of the registered Agreement for Sale.</p>
+        <p class="text-[10px] leading-snug"><strong>Terms:</strong> Stamp Duty, Registration, GST, Legal, and Maintenance charges (Rs. 3/- per sq.ft. + GST for 24 months) are payable extra as applicable. Agreement for Sale shall be executed and registered within 30 days from booking. This allotment is subject to timely payment of stage-wise instalments.</p>
         ${signBlock}`;
       return `📄 *ALLOTMENT LETTER — AVISHA*\n_Shreenath Bhavana Developers • WER1 Group_\n\nDear *${name}*,\nRef: ${refNo} | Date: ${dtStr}\nWe are pleased to allot *Flat No. ${flatNo}* (${floor}, ${cfg}, ${carpet} sq.ft.) at *AVISHA*, Chinchwad, Pune.\n• Agreement Value: *${fmtINR(agVal)}/-*\n• Booking Received: *${fmtINR(paidAmt)}/-* (Ref: ${payRef})\n• MahaRERA: PR1260002602876\n\nPlease complete Agreement for Sale registration within 30 days. Contact: 9130109252 / 8975462525.`;
     }
@@ -2439,13 +2462,76 @@ async def crm_dashboard():
     renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length], ["#6366f1", "#10b981", "#f97316"]);
     renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr+"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
   }
+  async function quickUpdateLead(row, field, val) {
+    const lead = allLeads.find(x => x.row == row);
+    if (!lead) return;
+    lead[field] = val;
+    if (field === "status") lead.lead_status = val;
+    updateStatsAndCharts(); renderLeads();
+    await fetch("/api/leads/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pwd: crmPwd,
+        row: row,
+        status: lead.status,
+        temperature: lead.temperature,
+        budget: lead.budget,
+        visit_date: lead.visit_date,
+        notes: lead.notes
+      })
+    });
+  }
+
   function renderLeads() {
     const q = document.getElementById("searchInput").value.toLowerCase(), tp = document.getElementById("tempFilter").value, st = document.getElementById("statusFilter").value, rq = document.getElementById("reqFilter").value, sr = document.getElementById("sourceFilter").value;
-    const filtered = allLeads.filter(l => ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q)) && (tp === "ALL" || l.temperature === tp) && (st === "ALL" || l.status === st) && (rq === "ALL" || (l.requirement || "").includes(rq)) && (sr === "ALL" || (l.source || "").toLowerCase().includes(sr.toLowerCase())));
+    const filtered = allLeads.filter(l => {
+      const sLow = (l.source || "").toLowerCase();
+      const matchSrc = sr === "ALL" || sLow.includes(sr.toLowerCase()) || (sr === "referral" && sLow.includes("refer"));
+      return ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q)) && (tp === "ALL" || l.temperature === tp) && (st === "ALL" || l.status === st) && (rq === "ALL" || (l.requirement || "").includes(rq)) && matchSrc;
+    });
     document.getElementById("leadsList").innerHTML = filtered.map(l => {
       const ph = (l.phone || "").replace(/\\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
       const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
-      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source} • ${l.status}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+      const tempBorder = l.temperature === "Hot" ? "border-l-4 border-l-rose-500 border-rose-200 bg-rose-50/30" : (l.temperature === "Cold" ? "border-l-4 border-l-sky-500 border-sky-200 bg-sky-50/30" : "border-l-4 border-l-amber-400 border-amber-200 bg-amber-50/20");
+      const tempBadge = l.temperature === "Hot" ? "bg-rose-100 text-rose-700" : (l.temperature === "Cold" ? "bg-sky-100 text-sky-700" : "bg-amber-100 text-amber-800");
+      const tempIcon = l.temperature === "Hot" ? "🔥 Hot" : (l.temperature === "Cold" ? "❄️ Cold" : "🌤️ Warm");
+      const stBadge = l.status === "Booked" ? "bg-emerald-100 text-emerald-800" : ((l.status || "").includes("Site Visit") ? "bg-purple-100 text-purple-800" : (l.status === "Not Interested" ? "bg-slate-200 text-slate-600" : "bg-blue-100 text-blue-800"));
+      return `<div class="p-4 rounded-2xl shadow-sm border ${tempBorder} space-y-2.5">
+        <div class="flex justify-between items-start gap-2">
+          <div class="min-w-0">
+            <div class="flex flex-wrap gap-1 mb-1">
+              <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-800 text-white">${l.source}</span>
+              <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${stBadge}">${l.status}</span>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded ${tempBadge}">${tempIcon}</span>
+              ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}
+            </div>
+            <h3 class="font-extrabold text-slate-900 text-base truncate">${l.name}</h3>
+            <p class="text-xs font-semibold text-slate-600">+${ph}</p>
+          </div>
+          <div class="text-right shrink-0">
+            <span class="block text-xs font-extrabold text-indigo-700">${l.requirement || "-"}</span>
+            <span class="block text-[10px] font-bold text-emerald-700 mt-0.5">💰 ${l.budget || "-"}</span>
+            ${(l.visit_date && l.visit_date !== "-") ? `<span class="block text-[10px] font-semibold text-amber-800 mt-0.5">📅 ${l.visit_date}</span>` : ""}
+          </div>
+        </div>
+        ${l.notes && l.notes !== "-" ? `<p class="text-xs text-slate-700 bg-white/80 p-2 rounded-lg border border-slate-200/70">${l.notes}</p>` : ""}
+        <div class="grid grid-cols-2 gap-1.5">
+          <select onchange="quickUpdateLead(${l.row}, 'status', this.value)" class="border border-slate-300 bg-white rounded-lg px-2 py-1 text-[11px] font-bold">
+            ${["New Lead","Contacted","Site Visit Scheduled","Site Visit Done","Booked","Not Interested"].map(s => `<option value="${s}" ${l.status === s ? "selected" : ""}>${s}</option>`).join("")}
+          </select>
+          <select onchange="quickUpdateLead(${l.row}, 'temperature', this.value)" class="border border-slate-300 bg-white rounded-lg px-2 py-1 text-[11px] font-bold">
+            <option value="Hot" ${l.temperature === "Hot" ? "selected" : ""}>🔥 Hot</option>
+            <option value="Warm" ${l.temperature === "Warm" ? "selected" : ""}>🌤️ Warm</option>
+            <option value="Cold" ${l.temperature === "Cold" ? "selected" : ""}>❄️ Cold</option>
+          </select>
+        </div>
+        <div class="flex gap-1.5 pt-2 border-t border-slate-200/80">
+          <a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg">📞 Call</a>
+          <button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg">💬 Chat</button>
+          <button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs font-bold px-2.5 py-1.5 rounded-lg ml-auto">🗑️</button>
+        </div>
+      </div>`;
     }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
