@@ -1175,11 +1175,12 @@ async def api_update_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    return await sync_lead_to_sheet({
-        "action": "update_status", "row": body.get("row"), "lead_status": body.get("status"),
-        "temperature": body.get("temperature"), "budget": body.get("budget"),
-        "visit_date": body.get("visit_date"), "notes": body.get("notes"),
-    })
+    payload = {"action": "update_status", "row": body.get("row")}
+    for src, dst in (("status", "lead_status"), ("temperature", "temperature"), ("budget", "budget"),
+                     ("visit_date", "visit_date"), ("notes", "notes")):
+        if body.get(src) is not None:
+            payload[dst] = body.get(src)
+    return await sync_lead_to_sheet(payload)
 
 
 @app.post("/api/leads/delete")
@@ -2647,8 +2648,51 @@ async def crm_dashboard():
     document.getElementById("leadsList").innerHTML = filtered.map(l => {
       const ph = (l.phone || "").replace(/\\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
       const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
-      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source} • ${l.status}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+      const tmp = l.temperature || "Warm";
+      const tCls = tmp === "Hot" ? "bg-rose-100 text-rose-700" : tmp === "Cold" ? "bg-sky-100 text-sky-700" : "bg-amber-100 text-amber-700";
+      const tIco = tmp === "Hot" ? "🔥" : tmp === "Cold" ? "❄️" : "🌤️";
+      const vis = (l.visit_date && l.visit_date !== "-") ? l.visit_date : "Not scheduled";
+      const nt = (l.notes || "-").replace(/</g, "&lt;");
+      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between gap-2"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source}</span> <span class="text-[10px] font-bold px-2 py-0.5 rounded ${tCls}">${tIco} ${tmp}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700 text-right">${l.requirement || "-"}</span></div><div class="grid grid-cols-2 gap-2"><select onchange="updateLead(${l.row},{status:this.value})" class="border rounded-lg px-2 py-1.5 text-xs font-semibold">${LEAD_STATUSES.map(x => `<option value="${x}" ${x === l.status ? "selected" : ""}>${x}</option>`).join("")}</select><select onchange="updateLead(${l.row},{temperature:this.value})" class="border rounded-lg px-2 py-1.5 text-xs font-semibold"><option value="Hot" ${tmp === "Hot" ? "selected" : ""}>🔥 Hot</option><option value="Warm" ${tmp === "Warm" ? "selected" : ""}>🌤️ Warm</option><option value="Cold" ${tmp === "Cold" ? "selected" : ""}>❄️ Cold</option></select></div><div class="flex justify-between text-xs text-slate-600"><span>💰 ${l.budget || "-"}</span><span>📅 ${vis}</span></div><p class="text-xs text-slate-600">📝 ${nt}</p><div class="flex flex-wrap gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="setLeadVisit(${l.row})" class="bg-indigo-100 text-indigo-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg">📅 Visit</button><button onclick="setLeadBudget(${l.row})" class="bg-indigo-100 text-indigo-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg">💰 Budget</button><button onclick="setLeadNote(${l.row})" class="bg-indigo-100 text-indigo-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg">📝 Note</button><button onclick="remindLead('${ph}','${sn}',${l.row})" class="bg-amber-100 text-amber-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg">🔔 Remind</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
     }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
+  }
+  const LEAD_STATUSES = ["New Lead", "Contacted", "Site Visit Scheduled", "Site Visit Done", "Booked", "Not Interested"];
+  function findLead(row) { return allLeads.find(x => String(x.row) === String(row)); }
+  async function updateLead(row, fields) {
+    const l = findLead(row);
+    if (l) Object.assign(l, fields);
+    renderLeads();
+    try {
+      await fetch("/api/leads/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ pwd: crmPwd, row: row }, fields)) });
+    } catch (e) { alert("Update failed, check internet"); }
+    loadLeads();
+  }
+  function setLeadVisit(row) {
+    const l = findLead(row);
+    const v = prompt("Site visit date & time (e.g. 25 Dec 2026, 3:00 PM)", (l && l.visit_date && l.visit_date !== "-") ? l.visit_date : "");
+    if (v === null) return;
+    const f = { visit_date: v.trim() || "-" };
+    if (v.trim() && l && (l.status === "New Lead" || l.status === "Contacted")) f.status = "Site Visit Scheduled";
+    updateLead(row, f);
+  }
+  function setLeadBudget(row) {
+    const l = findLead(row);
+    const v = prompt("Budget (e.g. 80L - 1 Cr)", (l && l.budget && l.budget !== "-") ? l.budget : "");
+    if (v === null) return;
+    updateLead(row, { budget: v.trim() || "-" });
+  }
+  function setLeadNote(row) {
+    const l = findLead(row);
+    const v = prompt("Note", (l && l.notes && l.notes !== "-") ? l.notes : "");
+    if (v === null) return;
+    updateLead(row, { notes: v.trim() });
+  }
+  async function remindLead(phone, name, row) {
+    const l = findLead(row);
+    if (!confirm("Send WhatsApp message to " + name + "?")) return;
+    const res = await fetch("/api/leads/remind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: phone, name: name, visit_date: (l && l.visit_date) || "-" }) });
+    const d = await res.json().catch(() => ({}));
+    alert(d.status === "sent" ? "Message sent" : "Could not send");
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
