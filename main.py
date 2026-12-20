@@ -1702,7 +1702,7 @@ async def crm_dashboard():
 
       <!-- Printable Official Letter Preview -->
       <div id="letterPrintArea" class="lg:col-span-7 bg-[#FCF9F4] rounded-xl shadow-md border-2 border-[#2B080C] overflow-hidden">
-        <div id="ltOfficialBanner" class="bg-[#2B080C] text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-[#C89B3C]">
+        <div id="ltBrandBanner" class="bg-[#2B080C] text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-[#C89B3C]">
           <img src="/assets/avisha-logo.png" class="h-11 object-contain" />
           <div class="text-center px-2">
             <h3 id="ltBannerTitle" class="text-lg font-extrabold tracking-widest text-white">WELCOME LETTER</h3>
@@ -1710,15 +1710,14 @@ async def crm_dashboard():
           </div>
           <img src="/assets/wer1-logo.png" class="h-10 object-contain" />
         </div>
-        <div id="ltOfficialSubbar" class="bg-[#F4E9D8] text-[#2B080C] px-4 py-1.5 flex justify-between items-center text-[10px] font-extrabold border-b border-[#B59B82]">
+        <div id="ltGovtHeader" class="hidden bg-white text-[#2B080C] px-6 py-4 border-b-2 border-[#2B080C] text-center">
+          <p class="text-xs font-extrabold tracking-widest uppercase">SHREENATH BHAVANA DEVELOPERS (WER1 GROUP)</p>
+          <h3 id="ltGovtTitle" class="text-lg font-extrabold tracking-wider uppercase mt-0.5">ALLOTMENT LETTER</h3>
+          <p class="text-[10px] text-slate-600 mt-0.5">Survey No. 269/1, Bhoir Colony, Chinchwad, Pune - 411033 | MahaRERA: PR1260002602876</p>
+        </div>
+        <div class="bg-[#F4E9D8] text-[#2B080C] px-4 py-1.5 flex justify-between items-center text-[10px] font-extrabold border-b border-[#B59B82]">
           <span>PROJECT BY: SHREENATH BHAVANA DEVELOPERS</span>
           <span>ENQUIRY: 9130109252 / 8975462525</span>
-        </div>
-        <div id="ltGovtHeader" class="hidden bg-white text-black px-6 pt-5 pb-3 border-b-2 border-black text-center">
-          <p class="text-[13px] font-extrabold tracking-wider uppercase">SHREENATH BHAVANA DEVELOPERS</p>
-          <p class="text-[10px] font-semibold">Project: AVISHA, Survey No. 269/1, CTS No. 4440 &amp; 4441, Plot No. 49 &amp; 50, Bhoir Colony, Chinchwad, Pune – 411033</p>
-          <p class="text-[9.5px] mt-0.5">MahaRERA Reg. No.: <strong>PR1260002602876</strong> &nbsp;|&nbsp; GSTIN: <strong>27AFQFS0784L1Z6</strong> &nbsp;|&nbsp; Tel: 9130109252 / 8975462525</p>
-          <h3 id="ltGovtTitle" class="mt-3 text-[14px] font-extrabold tracking-widest underline uppercase">ALLOTMENT LETTER</h3>
         </div>
         <div id="ltBodyContent" class="p-6 text-[11.5px] leading-relaxed text-[#2B080C] bg-white space-y-3 min-h-[520px]"></div>
         <div class="bg-[#2B080C] text-[#F4E9D8] px-4 py-1.5 flex justify-between text-[9.5px] font-semibold">
@@ -2244,13 +2243,17 @@ async def crm_dashboard():
     document.getElementById("ltBookingFields").classList.toggle("hidden", t === "demand");
     const refPrefix = t === "allotment" ? "AL" : (t === "demand" ? "DL" : "WL");
     document.getElementById("ltRefNo").value = `AVS/${refPrefix}/2026/`;
-    const titleTxt = t === "allotment" ? "ALLOTMENT LETTER" : (t === "demand" ? "DEMAND LETTER" : "WELCOME LETTER");
-    document.getElementById("ltBannerTitle").innerText = titleTxt;
-    const isGovt = (t === "allotment" || t === "demand");
-    document.getElementById("ltOfficialBanner").classList.toggle("hidden", isGovt);
-    document.getElementById("ltOfficialSubbar").classList.toggle("hidden", isGovt);
-    document.getElementById("ltGovtHeader").classList.toggle("hidden", !isGovt);
-    document.getElementById("ltGovtTitle").innerText = titleTxt;
+    const isOfficial = (t === "allotment" || t === "demand");
+      const bb = document.getElementById("ltBrandBanner");
+      const gh = document.getElementById("ltGovtHeader");
+      const sb = document.getElementById("ltSubBar");
+      if (bb) bb.classList.toggle("hidden", isOfficial);
+      if (gh) gh.classList.toggle("hidden", !isOfficial);
+      if (sb) sb.classList.toggle("hidden", isOfficial);
+      const titleTxt = t === "allotment" ? "ALLOTMENT LETTER" : (t === "demand" ? "DEMAND LETTER" : "WELCOME LETTER");
+      document.getElementById("ltBannerTitle").innerText = titleTxt;
+      const gt = document.getElementById("ltGovtTitle");
+      if (gt) gt.innerText = titleTxt;
     renderLetter();
   }
 
