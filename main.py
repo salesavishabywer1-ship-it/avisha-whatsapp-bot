@@ -144,24 +144,34 @@ def short_ist_time():
     return datetime.now(IST).strftime("%I:%M %p")
 
 
+_bg_tasks = set()
+
+
 async def save_chat_to_sheet_bg(phone: str, name: str, sender: str, text: str, ts: str):
     if not GOOGLE_SHEET_WEBHOOK_URL:
+        print("CHAT SYNC: GOOGLE_SHEET_WEBHOOK_URL is not set")
         return
-    try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            await client.post(
-                GOOGLE_SHEET_WEBHOOK_URL,
-                json={
-                    "action": "log_chat",
-                    "timestamp": ts,
-                    "phone": phone,
-                    "name": name or "WhatsApp Lead",
-                    "sender": sender,
-                    "message": text,
-                },
-            )
-    except Exception as e:
-        print("Chat log sync error:", e)
+    payload = {
+        "action": "log_chat",
+        "timestamp": ts,
+        "phone": phone,
+        "name": name or "WhatsApp Lead",
+        "sender": sender,
+        "message": text,
+    }
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+                resp = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json=payload)
+            body = resp.text[:200]
+            # Apps Script returns an HTML page (login/error) with status 200 when something is wrong
+            if resp.status_code == 200 and not body.lstrip().startswith("<") and '"error"' not in body.lower():
+                return
+            print(f"CHAT SYNC bad response (try {attempt + 1}) {resp.status_code}: {body}")
+        except Exception as e:
+            print(f"CHAT SYNC error (try {attempt + 1}):", repr(e))
+        await asyncio.sleep(2 * (attempt + 1))
+    print("CHAT SYNC FAILED after 3 tries:", phone, sender, text[:60])
 
 
 def log_chat_message(phone: str, name: str, sender: str, text: str, persist: bool = True):
@@ -197,7 +207,9 @@ def log_chat_message(phone: str, name: str, sender: str, text: str, persist: boo
     if persist:
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(save_chat_to_sheet_bg(clean, thread["name"], sender, text, ts))
+            t = loop.create_task(save_chat_to_sheet_bg(clean, thread["name"], sender, text, ts))
+            _bg_tasks.add(t)
+            t.add_done_callback(_bg_tasks.discard)
         except RuntimeError:
             pass
 
@@ -232,12 +244,14 @@ async def hydrate_chats_from_sheet():
                 if r.get("name") and r.get("name") != "WhatsApp Lead":
                     thread["name"] = r.get("name")
                 thread["last_seq"] = message_counter
-                thread["messages"].append({
+                _m = {
                     "seq": message_counter,
                     "sender": r.get("sender", "bot"),
                     "text": r.get("message", ""),
                     "time": r.get("timestamp", ""),
-                })
+                }
+                if not any(x.get("sender") == _m["sender"] and x.get("text") == _m["text"] and x.get("time") == _m["time"] for x in thread["messages"]):
+                    thread["messages"].append(_m)
         chats_hydrated = True
     except Exception as e:
         print("Hydrate chats error:", e)
@@ -1007,6 +1021,28 @@ async def api_delete_calling(request: Request):
     calling_list_cache = [c for c in calling_list_cache if re.sub(r"\D", "", str(c.get("phone", "")))[-10:] != phone[-10:]]
     await sync_lead_to_sheet({"action": "delete_calling", "phone": phone})
     return {"status": "ok"}
+
+
+@app.get("/api/chats/sync_test")
+async def api_chat_sync_test(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return {"ok": False, "problem": "GOOGLE_SHEET_WEBHOOK_URL env var is empty"}
+    out = {"db_path": CHAT_DB_PATH, "threads_in_memory": len(chat_threads)}
+    try:
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+            r = await client.post(GOOGLE_SHEET_WEBHOOK_URL, json={
+                "action": "log_chat", "timestamp": now_ist_str(), "phone": "TEST",
+                "name": "sync test", "sender": "system", "message": "ping"})
+            out["post_status"] = r.status_code
+            out["post_body"] = r.text[:300]
+            g = await client.get(f"{GOOGLE_SHEET_WEBHOOK_URL}?action=chats")
+            out["get_status"] = g.status_code
+            out["get_body"] = g.text[:300]
+    except Exception as e:
+        out["error"] = repr(e)
+    return out
 
 
 @app.get("/api/chats")
