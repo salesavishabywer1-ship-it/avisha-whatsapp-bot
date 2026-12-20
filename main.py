@@ -958,6 +958,82 @@ async def api_update_inventory(request: Request):
     })
 
 
+# --- FLAT SALES & DEMAND TRACKER (OPTION B) ---
+@app.get("/api/sales")
+async def api_get_sales(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return {"sales": []}
+    url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=sales"
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        r = await client.get(url)
+        try:
+            return r.json()
+        except Exception:
+            return {"sales": []}
+
+
+@app.post("/api/sales/add")
+async def api_add_sale(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    return await sync_lead_to_sheet({
+        "action": "add_sale",
+        "flat_no": body.get("flat_no", ""),
+        "buyer_name": body.get("buyer_name", ""),
+        "buyer_phone": body.get("buyer_phone", ""),
+        "config": body.get("config", ""),
+        "ag_value": body.get("ag_value", 0),
+        "received": body.get("received", 0),
+        "booking_date": body.get("booking_date", now_ist_str()),
+        "status": body.get("status", "Booked"),
+        "notes": body.get("notes", ""),
+    })
+
+
+@app.get("/api/demands")
+async def api_get_demands(pwd: str = Query("")):
+    if pwd != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    if not GOOGLE_SHEET_WEBHOOK_URL:
+        return {"demands": []}
+    url = f"{GOOGLE_SHEET_WEBHOOK_URL}?action=demands"
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        r = await client.get(url)
+        try:
+            return r.json()
+        except Exception:
+            return {"demands": []}
+
+
+@app.post("/api/demands/trigger")
+async def api_trigger_demand(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    return await sync_lead_to_sheet({
+        "action": "trigger_stage_demand",
+        "stage": body.get("stage", ""),
+        "pct": body.get("pct", 10),
+        "due_date": body.get("due_date", ""),
+    })
+
+
+@app.post("/api/demands/mark-paid")
+async def api_mark_demand_paid(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    return await sync_lead_to_sheet({
+        "action": "mark_demand_paid",
+        "row": body.get("row"),
+        "paid_amount": body.get("paid_amount"),
+        "notes": body.get("notes", "Received"),
+    })
+
+
 @app.get("/api/calling-list")
 async def api_get_calling_list(pwd: str = Query("")):
     if pwd != CRM_PASSWORD:
@@ -1288,6 +1364,8 @@ async def crm_dashboard():
         <button onclick="switchTab('leads')" class="bg-white text-slate-900 font-bold text-xs px-2.5 py-2 rounded-xl">📊 Leads</button>
         <button onclick="switchTab('calling')" class="bg-blue-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-blue-500">📞 Calling</button>
         <button onclick="switchTab('inventory')" class="bg-amber-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-amber-500">🏢 Inventory</button>
+        <button onclick="switchTab('sales')" class="bg-teal-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-teal-500">🏠 Flat Sales</button>
+        <button onclick="switchTab('demands')" class="bg-fuchsia-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-fuchsia-500">📅 Demands</button>
         <button onclick="switchTab('costsheet')" class="bg-yellow-400 text-slate-950 font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-yellow-300">💰 Cost Sheet</button>
         <button onclick="switchTab('receipt')" class="bg-rose-500 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-rose-400">🧾 Receipt</button>
         <button onclick="switchTab('letters')" class="bg-indigo-600 text-white font-bold text-xs px-2.5 py-2 rounded-xl hover:bg-indigo-500">📄 Letters</button>
@@ -1747,6 +1825,72 @@ async def crm_dashboard():
       </div>
     </div>
 
+    <!-- VIEW 5C: FLAT SALES -->
+    <div id="salesView" class="no-print hidden space-y-4">
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800"><p class="text-xs text-slate-500">Total Booked Flats</p><p id="slTotal" class="text-2xl font-bold">0</p></div>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500"><p class="text-xs text-emerald-700 font-semibold">💰 Total Received</p><p id="slReceived" class="text-xl font-bold text-emerald-700">₹0</p></div>
+        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500 col-span-2 sm:col-span-1"><p class="text-xs text-rose-700 font-semibold">⏳ Total Balance</p><p id="slBalance" class="text-xl font-bold text-rose-600">₹0</p></div>
+      </div>
+
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs">
+        <h2 class="text-sm font-extrabold text-[#2B080C]">🏠 Add Flat Sale Record</h2>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <input id="slFlatNo" type="text" placeholder="Flat No (e.g. 103)" class="border rounded-xl px-2.5 py-2 font-bold" />
+          <input id="slBuyer" type="text" placeholder="Buyer Name" class="border rounded-xl px-2.5 py-2" />
+          <input id="slPhone" type="tel" placeholder="Mobile (10 digits)" class="border rounded-xl px-2.5 py-2" />
+          <input id="slConfig" type="text" placeholder="Config (e.g. 2 BHK)" class="border rounded-xl px-2.5 py-2" />
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <input id="slAgVal" type="number" placeholder="Agreement Value (₹)" class="border rounded-xl px-2.5 py-2 font-bold" />
+          <input id="slRecAmt" type="number" placeholder="Received Amt (₹)" class="border rounded-xl px-2.5 py-2" />
+          <select id="slStatus" class="border rounded-xl px-2.5 py-2 bg-white font-semibold"><option>Booked</option><option>Registered</option><option>Cancelled</option></select>
+          <button onclick="saveFlatSale()" class="bg-[#2B080C] text-[#F4E9D8] font-bold py-2 px-3 rounded-xl">+ Save Sale</button>
+        </div>
+      </div>
+
+      <div class="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
+        <div id="salesTableBox" class="text-xs">Loading...</div>
+      </div>
+    </div>
+
+    <!-- VIEW 5D: DEMAND TRACKER (OPTION B: STAGE TRIGGER + DUE DATE) -->
+    <div id="demandsView" class="no-print hidden space-y-4">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800"><p class="text-xs text-slate-500">Total Demands</p><p id="dmTotal" class="text-2xl font-bold">0</p></div>
+        <div class="bg-rose-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-rose-500"><p class="text-xs text-rose-700 font-semibold">🔴 Overdue</p><p id="dmOverdue" class="text-2xl font-bold text-rose-600">0</p></div>
+        <div class="bg-amber-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-amber-500"><p class="text-xs text-amber-700 font-semibold">🟡 Pending / Due Soon</p><p id="dmPending" class="text-2xl font-bold text-amber-600">0</p></div>
+        <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-500"><p class="text-xs text-emerald-700 font-semibold">🟢 Paid</p><p id="dmPaid" class="text-2xl font-bold text-emerald-600">0</p></div>
+      </div>
+
+      <div class="bg-amber-50 p-4 rounded-2xl shadow-sm border-2 border-[#C89B3C] space-y-3 text-xs">
+        <h2 class="text-sm font-extrabold text-[#2B080C]">⚡ Trigger Stage Demand (For All Booked Flats)</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          <select id="dmStage" onchange="onDmStageChange()" class="border rounded-xl px-2.5 py-2 bg-white font-bold">
+            <option value="At the time of Booking|10">Booking (10%)</option>
+            <option value="On Execution & Registration of Agreement|20">Agreement Reg. (20%)</option>
+            <option value="Completion of Basement & Plinth|10">Basement &amp; Plinth (10%)</option>
+            <option value="Completion of 3rd floor Slab|10">3rd Floor Slab (10%)</option>
+            <option value="Completion of 6th floor Slab|10">6th Floor Slab (10%)</option>
+            <option value="Completion of 9th floor Slab|10">9th Floor Slab (10%)</option>
+            <option value="Completion of 12th floor Slab|10">12th Floor Slab (10%)</option>
+            <option value="Completion of Brick work & Plaster work|5">Brickwork &amp; Plaster (5%)</option>
+            <option value="Completion of Tiles work|5">Tiles Work (5%)</option>
+            <option value="Completion of Sanitary, Lifts, Plumbing work|5">Sanitary/Lifts/Plumbing (5%)</option>
+            <option value="At the time of Possession|5">Possession (5%)</option>
+          </select>
+          <input id="dmPct" type="number" value="10" step="0.5" placeholder="Stage %" class="border rounded-xl px-2.5 py-2 bg-white font-bold" />
+          <input id="dmDueDate" type="date" class="border rounded-xl px-2.5 py-2 bg-white font-bold" />
+          <button onclick="triggerStageDemand()" class="bg-[#2B080C] hover:bg-[#400F14] text-[#F4E9D8] font-extrabold py-2 px-3 rounded-xl">🚀 Trigger Demand</button>
+        </div>
+        <p class="text-[10.5px] text-slate-600">Already triggered flats for the same stage will be skipped automatically (duplicate protection).</p>
+      </div>
+
+      <div class="bg-white p-3 rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
+        <div id="demandsTableBox" class="text-xs">Loading...</div>
+      </div>
+    </div>
+
     <!-- VIEW 6: LIVE WHATSAPP CHAT INBOX -->
     <div id="chatView" class="no-print hidden bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[72vh]">
       <div class="border-r border-slate-200 flex flex-col bg-slate-50">
@@ -1995,14 +2139,122 @@ async def crm_dashboard():
   }
 
   function switchTab(tab) {
-    ["leadsView", "callingView", "inventoryView", "costsheetView", "receiptView", "lettersView", "chatView"].forEach(id => document.getElementById(id).classList.add("hidden"));
+    ["leadsView", "callingView", "inventoryView", "salesView", "demandsView", "costsheetView", "receiptView", "lettersView", "chatView"].forEach(id => document.getElementById(id).classList.add("hidden"));
     if (tab === "calling") { document.getElementById("callingView").classList.remove("hidden"); loadCallingList(); }
     else if (tab === "inventory") { document.getElementById("inventoryView").classList.remove("hidden"); loadInventory(); }
+    else if (tab === "sales") { document.getElementById("salesView").classList.remove("hidden"); loadSales(); }
+    else if (tab === "demands") { document.getElementById("demandsView").classList.remove("hidden"); loadDemands(); }
     else if (tab === "costsheet") { document.getElementById("costsheetView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); calcCostSheet(); }
     else if (tab === "receipt") { document.getElementById("receiptView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); renderReceipt(); }
     else if (tab === "letters") { document.getElementById("lettersView").classList.remove("hidden"); if (!allInventory.length) loadInventory(); renderLetter(); }
     else if (tab === "chat") { document.getElementById("chatView").classList.remove("hidden"); loadChats(); }
     else document.getElementById("leadsView").classList.remove("hidden");
+  }
+
+  // --- FLAT SALES & DEMAND TRACKER JS ---
+  let allSales = [], allDemands = [];
+  (function(){ const d = document.getElementById("dmDueDate"); if (d) { const dd = new Date(); dd.setDate(dd.getDate() + 10); d.valueAsDate = dd; } })();
+
+  function onDmStageChange() {
+    const val = document.getElementById("dmStage").value.split("|");
+    document.getElementById("dmPct").value = val[1] || 10;
+  }
+
+  async function loadSales() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/sales?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status !== 200) return;
+    allSales = (await res.json()).sales || [];
+    document.getElementById("slTotal").innerText = allSales.length;
+    const rec = allSales.reduce((a, b) => a + (Number(b.received) || 0), 0);
+    const bal = allSales.reduce((a, b) => a + (Number(b.balance) || 0), 0);
+    document.getElementById("slReceived").innerText = fmtINR(rec);
+    document.getElementById("slBalance").innerText = fmtINR(bal);
+    if (!allSales.length) {
+      document.getElementById("salesTableBox").innerHTML = `<p class="text-center text-slate-400 py-6">No flat sales recorded yet.</p>`;
+      return;
+    }
+    document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
+      <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Phone</th><th class="p-2">Config</th><th class="p-2 text-right">Ag. Value</th><th class="p-2 text-right">Received</th><th class="p-2 text-right">Balance</th><th class="p-2">Status</th></tr>
+      ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td></tr>`).join("")}
+    </table>`;
+  }
+
+  async function saveFlatSale() {
+    const payload = {
+      pwd: crmPwd,
+      flat_no: document.getElementById("slFlatNo").value.trim(),
+      buyer_name: document.getElementById("slBuyer").value.trim(),
+      buyer_phone: document.getElementById("slPhone").value.trim(),
+      config: document.getElementById("slConfig").value.trim(),
+      ag_value: Number(document.getElementById("slAgVal").value) || 0,
+      received: Number(document.getElementById("slRecAmt").value) || 0,
+      status: document.getElementById("slStatus").value
+    };
+    if (!payload.flat_no || !payload.buyer_name) return alert("Enter Flat No & Buyer Name.");
+    await fetch("/api/sales/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    document.getElementById("slFlatNo").value = ""; document.getElementById("slBuyer").value = "";
+    loadSales();
+  }
+
+  async function loadDemands() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/demands?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status !== 200) return;
+    allDemands = (await res.json()).demands || [];
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    let overdue = 0, pending = 0, paid = 0;
+    const rowsHtml = allDemands.map(d => {
+      const isPaid = String(d.status).toLowerCase() === "paid";
+      let badge = `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">🟡 Pending</span>`;
+      if (isPaid) { paid++; badge = `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold">🟢 Paid</span>`; }
+      else {
+        const dt = d.due_date ? new Date(d.due_date) : null;
+        if (dt && !isNaN(dt) && dt < today) { overdue++; badge = `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-700 font-bold">🔴 Overdue</span>`; }
+        else pending++;
+      }
+      return `<tr class="border-b">
+        <td class="p-2 font-bold">${d.flat_no}</td>
+        <td class="p-2">${d.buyer_name}<br/><span class="text-[10px] text-slate-500">${d.buyer_phone}</span></td>
+        <td class="p-2">${d.stage} (${d.pct}%)</td>
+        <td class="p-2 text-right font-bold">${fmtINR(d.due_amount)}</td>
+        <td class="p-2 text-right text-emerald-700">${fmtINR(d.paid_amount)}</td>
+        <td class="p-2">${d.due_date || "-"}</td>
+        <td class="p-2">${badge}</td>
+        <td class="p-2">${isPaid ? "✓" : `<button onclick="markDemandPaid(${d.row_index}, ${d.due_amount})" class="bg-emerald-600 text-white font-bold px-2 py-1 rounded-lg">Mark Paid</button>`}</td>
+      </tr>`;
+    }).join("");
+    document.getElementById("dmTotal").innerText = allDemands.length;
+    document.getElementById("dmOverdue").innerText = overdue;
+    document.getElementById("dmPending").innerText = pending;
+    document.getElementById("dmPaid").innerText = paid;
+    document.getElementById("demandsTableBox").innerHTML = allDemands.length
+      ? `<table class="w-full border-collapse text-left"><tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Stage</th><th class="p-2 text-right">Due</th><th class="p-2 text-right">Paid</th><th class="p-2">Due Date</th><th class="p-2">Status</th><th class="p-2">Action</th></tr>${rowsHtml}</table>`
+      : `<p class="text-center text-slate-400 py-6">No demands triggered yet.</p>`;
+  }
+
+  async function triggerStageDemand() {
+    const val = document.getElementById("dmStage").value.split("|");
+    const stage = val[0];
+    const pct = Number(document.getElementById("dmPct").value) || 10;
+    const due_date = document.getElementById("dmDueDate").value;
+    if (!confirm(`Trigger "${stage}" (${pct}%) demand for ALL Booked flats?`)) return;
+    const res = await fetch("/api/demands/trigger", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, stage, pct, due_date })
+    });
+    const data = await res.json();
+    alert(`✅ Demand triggered! New demands added: ${data.count || 0}`);
+    loadDemands();
+  }
+
+  async function markDemandPaid(row, dueAmt) {
+    if (!confirm(`Mark ₹${dueAmt} as PAID?`)) return;
+    await fetch("/api/demands/mark-paid", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, row, paid_amount: dueAmt, notes: "Paid via CRM" })
+    });
+    loadDemands();
   }
 
   // --- COST SHEET ---
