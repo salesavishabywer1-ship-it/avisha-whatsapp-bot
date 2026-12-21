@@ -1137,18 +1137,19 @@ async def api_add_sale(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    return await sync_lead_to_sheet({
+    res = await sync_lead_to_sheet({
         "action": "add_sale",
-        "flat_no": body.get("flat_no", ""),
-        "buyer_name": body.get("buyer_name", ""),
-        "buyer_phone": body.get("buyer_phone", ""),
-        "config": body.get("config", ""),
-        "ag_value": body.get("ag_value", 0),
-        "received": body.get("received", 0),
+        "flat_no": str(body.get("flat_no", "")).strip(),
+        "buyer_name": str(body.get("buyer_name", "")).strip(),
+        "buyer_phone": re.sub(r"\D", "", str(body.get("buyer_phone", ""))),
+        "config": str(body.get("config", "")).strip(),
+        "ag_value": float(body.get("ag_value") or 0),
+        "received": float(body.get("received") or 0),
         "booking_date": body.get("booking_date", now_ist_str()),
         "status": body.get("status", "Booked"),
         "notes": body.get("notes", ""),
     })
+    return {"status": "ok", "webhook": res}
 
 
 @app.post("/api/sales/delete")
@@ -2351,11 +2352,7 @@ async def crm_dashboard():
     document.getElementById("dmPct").value = val[1] || 10;
   }
 
-  async function loadSales() {
-    if (!crmPwd) return;
-    const res = await fetch(`/api/sales?pwd=${encodeURIComponent(crmPwd)}`);
-    if (res.status !== 200) return;
-    allSales = (await res.json()).sales || [];
+  function renderSalesTable() {
     document.getElementById("slTotal").innerText = allSales.length;
     const rec = allSales.reduce((a, b) => a + (Number(b.received) || 0), 0);
     const bal = allSales.reduce((a, b) => a + (Number(b.balance) || 0), 0);
@@ -2367,8 +2364,69 @@ async def crm_dashboard():
     }
     document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
       <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Phone</th><th class="p-2">Config</th><th class="p-2 text-right">Ag. Value</th><th class="p-2 text-right">Received</th><th class="p-2 text-right">Balance</th><th class="p-2">Status</th><th class="p-2">Action</th></tr>
-      ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td><td class="p-2"><button type="button" onclick="deleteFlatSale(${Number(s.row_index) || 0}, '${String(s.flat_no || '').replace(/[^a-zA-Z0-9-]/g, '')}')" class="bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold px-2.5 py-1 rounded-lg cursor-pointer">🗑️ Delete</button></td></tr>`).join("")}
+      ${allSales.map((s, idx) => {
+        const rIdx = Number(s.row_index) || (idx + 2);
+        const fNo = String(s.flat_no || "").replace(/[^a-zA-Z0-9-]/g, "");
+        return `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td><td class="p-2"><button type="button" onclick="deleteFlatSale(${rIdx}, '${fNo}')" class="bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold px-2.5 py-1 rounded-lg cursor-pointer">🗑️ Delete</button></td></tr>`;
+      }).join("")}
     </table>`;
+  }
+
+  async function loadSales() {
+    if (!crmPwd) return;
+    const res = await fetch(`/api/sales?pwd=${encodeURIComponent(crmPwd)}`);
+    if (res.status !== 200) return;
+    allSales = (await res.json()).sales || [];
+    renderSalesTable();
+  }
+
+  function onSaleFlatSelect() {
+    const val = String(document.getElementById("slFlatSelect").value || "").trim();
+    if (!val) return;
+    document.getElementById("slFlatNo").value = val;
+    document.getElementById("slAgVal").value = "";
+    document.getElementById("slRecAmt").value = "";
+    onSaleFlatAutoFill();
+  }
+
+  function onSaleFlatAutoFill() {
+    const fno = String(document.getElementById("slFlatNo").value || "").trim();
+    const flat = allInventory.find(f => String(f.flat_no).trim() === fno);
+    if (!flat) return;
+    document.getElementById("slBuyer").value = flat.buyer_name || "";
+    document.getElementById("slPhone").value = flat.buyer_phone || "";
+    document.getElementById("slConfig").value = flat.config || "";
+    const carpetNum = parseInt(String(flat.carpet || "").replace(/\D/g, ""), 10) || 0;
+    if (carpetNum > 0) document.getElementById("slAgVal").value = carpetNum * 11475;
+    const rawTok = String(flat.price_token || "");
+    const tokMatch = rawTok.match(/[\d,]+/);
+    if (tokMatch) {
+      const tokVal = parseInt(tokMatch[0].replace(/,/g, ""), 10) || 0;
+      if (tokVal > 0) document.getElementById("slRecAmt").value = tokVal;
+    }
+    if (flat.status === "Booked" || flat.status === "Registered") document.getElementById("slStatus").value = flat.status;
+  }
+
+  async function deleteFlatSale(row, flatNo) {
+    if (!confirm(`Delete Flat Sale entry for Flat ${flatNo}?`)) return;
+    try {
+      const res = await fetch("/api/sales/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pwd: crmPwd, row: row || "", flat_no: flatNo || "" })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "Delete failed");
+      allSales = allSales.filter((s, idx) => {
+        if (row && s.row_index) return Number(s.row_index) !== Number(row);
+        if (row && !s.row_index) return (idx + 2) !== Number(row);
+        return String(s.flat_no) !== String(flatNo);
+      });
+      renderSalesTable();
+      await loadSales();
+    } catch (e) {
+      alert("Network error while deleting sale.");
+    }
   }
 
   async function saveFlatSale() {
@@ -2383,11 +2441,24 @@ async def crm_dashboard():
       status: document.getElementById("slStatus").value
     };
     if (!payload.flat_no || !payload.buyer_name) return alert("Enter Flat No & Buyer Name.");
-    await fetch("/api/sales/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const res = await fetch("/api/sales/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const data = await res.json();
+    if (!res.ok) return alert(data.error || "Save failed");
+    allSales.push({
+      row_index: allSales.length + 2,
+      flat_no: payload.flat_no,
+      buyer_name: payload.buyer_name,
+      buyer_phone: payload.buyer_phone,
+      config: payload.config,
+      ag_value: payload.ag_value,
+      received: payload.received,
+      balance: Math.max(0, payload.ag_value - payload.received),
+      status: payload.status
+    });
+    renderSalesTable();
     ["slFlatSelect", "slFlatNo", "slBuyer", "slPhone", "slConfig", "slAgVal", "slRecAmt"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
-    loadSales();
+    await loadSales();
   }
-
   async function loadDemands() {
     if (!crmPwd) return;
     const res = await fetch(`/api/demands?pwd=${encodeURIComponent(crmPwd)}`);
@@ -3069,14 +3140,88 @@ async def crm_dashboard():
     renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length], ["#6366f1", "#10b981", "#f97316"]);
     renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr+"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
   }
+  function sourceIconBadge(srcVal) {
+    const s = String(srcVal || "").toLowerCase();
+    if (s.includes("cp") || s.includes("channel")) return "🤝 CP";
+    if (s.includes("insta")) return "📸 Instagram";
+    if (s.includes("face") || s.includes("fb") || s.includes("meta")) return "📘 Facebook";
+    if (s.includes("whatsapp")) return "💬 WhatsApp";
+    if (s.includes("walk") || s.includes("hoarding")) return "🚶 Walk-in";
+    return "📌 " + (srcVal || "Direct");
+  }
+
+  function tempBadgeHtml(temp) {
+    if (temp === "Hot") return `<span class="text-[10px] font-extrabold px-2 py-0.5 rounded bg-rose-100 text-rose-700">🔥 Hot</span>`;
+    if (temp === "Cold") return `<span class="text-[10px] font-extrabold px-2 py-0.5 rounded bg-sky-100 text-sky-700">❄️ Cold</span>`;
+    return `<span class="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-100 text-amber-800">🌤️ Warm</span>`;
+  }
+
   function renderLeads() {
     const q = document.getElementById("searchInput").value.toLowerCase(), tp = document.getElementById("tempFilter").value, st = document.getElementById("statusFilter").value, rq = document.getElementById("reqFilter").value, sr = document.getElementById("sourceFilter").value;
     const filtered = allLeads.filter(l => ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q)) && (tp === "ALL" || l.temperature === tp) && (st === "ALL" || l.status === st) && (rq === "ALL" || (l.requirement || "").includes(rq)) && (sr === "ALL" || (l.source || "").toLowerCase().includes(sr.toLowerCase())));
     document.getElementById("leadsList").innerHTML = filtered.map(l => {
       const ph = (l.phone || "").replace(/\\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
       const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
-      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source} • ${l.status}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+      const hasVisit = l.visit_date && l.visit_date !== "-";
+      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2.5">
+        <div class="flex justify-between items-start gap-2">
+          <div>
+            <div class="flex flex-wrap gap-1 items-center">
+              <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-800">${sourceIconBadge(l.source)}</span>
+              ${tempBadgeHtml(l.temperature)}
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800">${l.status}</span>
+              ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}
+            </div>
+            <h3 class="font-bold text-slate-900 mt-1.5">${l.name}</h3>
+            <p class="text-xs text-slate-500">+${ph} • Budget: <strong>${l.budget || "-"}</strong></p>
+          </div>
+          <span class="text-xs font-extrabold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-xl shrink-0">${l.requirement || "-"}</span>
+        </div>
+        ${hasVisit ? `<p class="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">📍 Site Visit: ${l.visit_date}</p>` : ""}
+        <p class="text-xs text-slate-600">${l.notes || "-"}</p>
+        <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+          <select onchange="quickUpdateLead(${l.row}, 'temperature', this.value, '${l.status}')" class="border rounded-lg px-2 py-1 bg-slate-50 font-semibold">
+            <option value="Hot" ${l.temperature==='Hot'?'selected':''}>🔥 Hot</option>
+            <option value="Warm" ${l.temperature==='Warm'?'selected':''}>🌤️ Warm</option>
+            <option value="Cold" ${l.temperature==='Cold'?'selected':''}>❄️ Cold</option>
+          </select>
+          <select onchange="quickUpdateLead(${l.row}, 'status', this.value, '${l.temperature}')" class="border rounded-lg px-2 py-1 bg-slate-50 font-semibold">
+            <option value="New Lead" ${l.status==='New Lead'?'selected':''}>🆕 New Lead</option>
+            <option value="Contacted" ${l.status==='Contacted'?'selected':''}>📞 Contacted</option>
+            <option value="Site Visit Scheduled" ${l.status==='Site Visit Scheduled'?'selected':''}>📍 Visit Scheduled</option>
+            <option value="Site Visit Done" ${l.status==='Site Visit Done'?'selected':''}>✅ Visit Done</option>
+            <option value="Booked" ${l.status==='Booked'?'selected':''}>🏆 Booked</option>
+            <option value="Not Interested" ${l.status==='Not Interested'?'selected':''}>❌ Not Interested</option>
+          </select>
+        </div>
+        <div class="flex flex-wrap gap-1.5 pt-2 border-t">
+          <a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a>
+          <button type="button" onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button>
+          <button type="button" onclick="remindLeadVisit('${ph}','${sn}','${String(l.visit_date || '-').replace(/'/g, '')}')" class="bg-amber-100 text-amber-900 text-xs font-bold px-2.5 py-1.5 rounded-lg">🔔 Remind</button>
+          <button type="button" onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg ml-auto">🗑️</button>
+        </div>
+      </div>`;
     }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
+  }
+
+  async function quickUpdateLead(row, field, val, fallback) {
+    const payload = {
+      pwd: crmPwd,
+      row,
+      status: field === "status" ? val : fallback,
+      temperature: field === "temperature" ? val : fallback
+    };
+    await fetch("/api/leads/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    loadLeads();
+  }
+
+  async function remindLeadVisit(phone, name, visitDate) {
+    const res = await fetch("/api/leads/remind", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, phone, name, visit_date: visitDate })
+    });
+    const d = await res.json();
+    alert(d.status === "sent" ? `✅ Reminder sent to ${name}!` : "Reminder queued/checked.");
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
