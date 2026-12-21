@@ -619,8 +619,103 @@ async def serve_rera_qr():
 
 
 
-@app.get("/manifest.json")
-async def crm_manifest():
+@app.get("/erp-manifest.json")
+async def erp_manifest():
+    icon_src = "/icon.jpeg" if os.path.exists("icon.jpeg") else ("/icon.png" if os.path.exists("icon.png") else "https://cdn-icons-png.flaticon.com/512/3135/3135715.png")
+    icon_type = "image/jpeg" if icon_src.endswith(".jpeg") else "image/png"
+    return JSONResponse(content={
+        "name": "Avisha ERP",
+        "short_name": "Avisha ERP",
+        "start_url": "/erp",
+        "display": "standalone",
+        "background_color": "#2B080C",
+        "theme_color": "#2B080C",
+        "icons": [{"src": icon_src, "sizes": "512x512", "type": icon_type, "purpose": "any maskable"}],
+    })
+
+
+@app.get("/erp", response_class=HTMLResponse)
+async def erp_app():
+    return HTMLResponse("""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Avisha ERP</title>
+  <link rel="manifest" href="/erp-manifest.json" />
+  <link rel="icon" type="image/png" href="/assets/avisha-logo.png" />
+  <meta name="theme-color" content="#2B080C" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans min-h-screen">
+  <div class="max-w-5xl mx-auto p-4 space-y-4">
+    <div class="bg-[#2B080C] text-white p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#C89B3C]">
+      <div class="flex items-center gap-3">
+        <img src="/assets/avisha-logo.png" class="h-9 object-contain" />
+        <div>
+          <h1 class="text-base font-extrabold tracking-wide">AVISHA PROJECT ERP</h1>
+          <p class="text-[11px] text-[#C89B3C]">Site Stock, Payments &amp; Expenses</p>
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <a href="/crm" class="bg-white/15 text-white text-xs font-bold px-3 py-2 rounded-xl">CRM</a>
+        <button onclick="loadErp()" class="bg-[#C89B3C] text-slate-950 text-xs font-bold px-3 py-2 rounded-xl">Refresh</button>
+      </div>
+    </div>
+    <div class="grid grid-cols-3 gap-3">
+      <div class="bg-white p-4 rounded-2xl shadow-sm border-l-4 border-slate-900"><p class="text-xs text-slate-500">Total Logged</p><p id="erpTotal" class="text-xl font-extrabold">₹0</p></div>
+      <div class="bg-emerald-50 p-4 rounded-2xl shadow-sm border-l-4 border-emerald-600"><p class="text-xs text-emerald-700 font-semibold">Paid</p><p id="erpPaid" class="text-xl font-extrabold text-emerald-700">₹0</p></div>
+      <div class="bg-rose-50 p-4 rounded-2xl shadow-sm border-l-4 border-rose-600"><p class="text-xs text-rose-700 font-semibold">Pending</p><p id="erpPending" class="text-xl font-extrabold text-rose-700">₹0</p></div>
+    </div>
+    <div id="erpTabs" class="flex flex-wrap gap-2"></div>
+    <div id="erpBox" class="bg-white p-4 rounded-2xl shadow-sm overflow-x-auto text-xs">Loading ERP data...</div>
+  </div>
+  <script>
+    let erpData = {};
+    let activeTab = "Material_In";
+    function fmtINR(n) { return "₹" + Math.round(Number(n) || 0).toLocaleString("en-IN"); }
+    async function loadErp() {
+      const res = await fetch("/api/erp-data");
+      const json = await res.json();
+      erpData = json.data || {};
+      const keys = Object.keys(erpData);
+      if (keys.length && !erpData[activeTab]) activeTab = keys[0];
+      let total = 0, paid = 0;
+      (erpData.Vendor_Payments || []).slice(1).forEach(r => paid += Number(r[2]) || 0);
+      (erpData.Other_Expenses || []).slice(1).forEach(r => { const a = Number(r[5]) || 0; total += a; if (String(r[7] || "").toLowerCase() === "paid") paid += a; });
+      (erpData.Material_In || []).slice(1).forEach(r => total += Number(r[8]) || 0);
+      document.getElementById("erpTotal").innerText = fmtINR(total);
+      document.getElementById("erpPaid").innerText = fmtINR(paid);
+      document.getElementById("erpPending").innerText = fmtINR(Math.max(0, total - paid));
+      document.getElementById("erpTabs").innerHTML = keys.map(k => `<button onclick="activeTab='${k}';renderErpTab()" class="px-3 py-1.5 rounded-xl text-xs font-bold ${k===activeTab?'bg-[#2B080C] text-[#F4E9D8]':'bg-white text-slate-800 border'}">${k}</button>`).join("");
+      renderErpTab();
+    }
+    function renderErpTab() {
+      const rows = erpData[activeTab] || [];
+      if (!rows.length) { document.getElementById("erpBox").innerHTML = "<p class='text-slate-400'>No rows in " + activeTab + "</p>"; return; }
+      const head = rows[0].map(c => `<th class="p-2 border-b text-left">${c}</th>`).join("");
+      const body = rows.slice(1).map(r => `<tr class="border-b">${r.map(c => `<td class="p-2">${c}</td>`).join("")}</tr>`).join("");
+      document.getElementById("erpBox").innerHTML = `<table class="w-full border-collapse"><tr class="bg-slate-100 font-bold">${head}</tr>${body}</table>`;
+    }
+    loadErp();
+  </script>
+</body>
+</html>""")
+
+
+@app.get("/api/erp-data")
+async def api_erp_data():
+    if not ERP_SHEET_WEBHOOK_URL:
+        return {"status": "no_url", "data": {}}
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        r = await client.get(ERP_SHEET_WEBHOOK_URL)
+        try:
+            return r.json()
+        except Exception:
+            return {"status": "error", "data": {}}
+
+
+
     icon_src = "/icon.jpeg" if os.path.exists("icon.jpeg") else ("/icon.png" if os.path.exists("icon.png") else "https://cdn-icons-png.flaticon.com/512/3135/3135715.png")
     icon_type = "image/jpeg" if icon_src.endswith(".jpeg") else "image/png"
     return JSONResponse(content={
@@ -1049,6 +1144,18 @@ async def api_add_sale(request: Request):
         "booking_date": body.get("booking_date", now_ist_str()),
         "status": body.get("status", "Booked"),
         "notes": body.get("notes", ""),
+    })
+
+
+@app.post("/api/sales/delete")
+async def api_delete_sale(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    return await sync_lead_to_sheet({
+        "action": "delete_sale",
+        "row": body.get("row"),
+        "flat_no": body.get("flat_no", ""),
     })
 
 
@@ -1895,7 +2002,7 @@ async def crm_dashboard():
       <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs">
         <h2 class="text-sm font-extrabold text-[#2B080C]">🏠 Add Flat Sale Record</h2>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <input id="slFlatNo" type="text" placeholder="Flat No (e.g. 103)" class="border rounded-xl px-2.5 py-2 font-bold" />
+          <input id="slFlatNo" oninput="onSaleFlatAutoFill()" type="text" placeholder="Flat No (e.g. 103)" class="border rounded-xl px-2.5 py-2 font-bold" />
           <input id="slBuyer" type="text" placeholder="Buyer Name" class="border rounded-xl px-2.5 py-2" />
           <input id="slPhone" type="tel" placeholder="Mobile (10 digits)" class="border rounded-xl px-2.5 py-2" />
           <input id="slConfig" type="text" placeholder="Config (e.g. 2 BHK)" class="border rounded-xl px-2.5 py-2" />
@@ -2239,6 +2346,25 @@ async def crm_dashboard():
     </table>`;
   }
 
+  function onSaleFlatAutoFill() {
+    const fno = document.getElementById("slFlatNo").value.trim();
+    const flat = allInventory.find(f => String(f.flat_no).trim() === fno);
+    if (!flat) return;
+    if (flat.buyer_name) document.getElementById("slBuyer").value = flat.buyer_name;
+    if (flat.buyer_phone) document.getElementById("slPhone").value = flat.buyer_phone;
+    if (flat.config) document.getElementById("slConfig").value = flat.config;
+  }
+
+  async function deleteFlatSale(row, flatNo) {
+    if (!confirm(`Delete Flat Sale entry for Flat ${flatNo}?`)) return;
+    await fetch("/api/sales/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, row, flat_no: flatNo })
+    });
+    loadSales();
+  }
+
   async function saveFlatSale() {
     const payload = {
       pwd: crmPwd,
@@ -2297,7 +2423,8 @@ async def crm_dashboard():
     const stage = val[0];
     const pct = Number(document.getElementById("dmPct").value) || 10;
     const due_date = document.getElementById("dmDueDate").value;
-    if (!confirm(`Trigger "${stage}" (${pct}%) demand for ALL Booked flats?`)) return;
+    const bookedCount = allInventory.filter(f => f.status === "Booked").length || allSales.length;
+    if (!confirm(`Confirm Demand Trigger:\n• Stage: ${stage} (${pct}%)\n• Due Date: ${due_date || "-"}\n• Target Booked Flats: ${bookedCount}\n\nPress OK to trigger demands.`)) return;
     const res = await fetch("/api/demands/trigger", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pwd: crmPwd, stage, pct, due_date })
