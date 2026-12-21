@@ -707,15 +707,19 @@ async def erp_app():
 async def api_erp_data():
     if not ERP_SHEET_WEBHOOK_URL:
         return {"status": "no_url", "data": {}}
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        r = await client.get(ERP_SHEET_WEBHOOK_URL)
-        try:
-            return r.json()
-        except Exception:
-            return {"status": "error", "data": {}}
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            r = await client.get(ERP_SHEET_WEBHOOK_URL)
+            try:
+                return r.json()
+            except Exception:
+                return {"status": "error", "data": {}}
+    except Exception as e:
+        return {"status": "error", "detail": str(e), "data": {}}
 
 
-
+@app.get("/manifest.json")
+async def crm_manifest():
     icon_src = "/icon.jpeg" if os.path.exists("icon.jpeg") else ("/icon.png" if os.path.exists("icon.png") else "https://cdn-icons-png.flaticon.com/512/3135/3135715.png")
     icon_type = "image/jpeg" if icon_src.endswith(".jpeg") else "image/png"
     return JSONResponse(content={
@@ -2288,15 +2292,34 @@ async def crm_dashboard():
   }
 
   async function verifyAndStart(pwd) {
-    const res = await fetch(`/api/leads?pwd=${encodeURIComponent(pwd)}`);
-    if (res.status === 200) {
-      crmPwd = pwd; localStorage.setItem("avisha_crm_pwd", pwd);
-      document.getElementById("loginBox").classList.add("hidden");
-      document.getElementById("crmApp").classList.remove("hidden");
-      allLeads = ((await res.json()).leads || []).map(normalizeLead);
-      updateStatsAndCharts(); renderLeads(); loadChats(); loadCallingList(); loadInventory(); calcCostSheet(); renderReceipt(); renderLetter();
-      setInterval(loadChats, 5000);
-    } else document.getElementById("loginErr").classList.remove("hidden");
+    const errEl = document.getElementById("loginErr");
+    errEl.classList.add("hidden");
+    try {
+      const res = await fetch(`/api/leads?pwd=${encodeURIComponent(pwd)}`);
+      if (res.status === 200) {
+        crmPwd = pwd;
+        localStorage.setItem("avisha_crm_pwd", pwd);
+        document.getElementById("loginBox").classList.add("hidden");
+        document.getElementById("crmApp").classList.remove("hidden");
+        const data = await res.json();
+        allLeads = (data.leads || []).map(normalizeLead);
+        updateStatsAndCharts();
+        renderLeads();
+        Promise.allSettled([loadChats(), loadCallingList(), loadInventory()]);
+        calcCostSheet();
+        renderReceipt();
+        renderLetter();
+        if (!window.__avishaChatPoll) {
+          window.__avishaChatPoll = setInterval(loadChats, 5000);
+        }
+      } else {
+        errEl.innerText = res.status === 401 ? "Invalid password. Try again." : `Server error (${res.status}).`;
+        errEl.classList.remove("hidden");
+      }
+    } catch (e) {
+      errEl.innerText = "Network error while logging in.";
+      errEl.classList.remove("hidden");
+    }
   }
 
   async function refreshAll() { await loadLeads(); await loadCallingList(); await loadInventory(); await loadChats(); }
@@ -2338,7 +2361,10 @@ async def crm_dashboard():
     document.getElementById("slReceived").innerText = fmtINR(rec);
     document.getElementById("slBalance").innerText = fmtINR(bal);
     if (!allSales.length) {
-      document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
+      document.getElementById("salesTableBox").innerHTML = `<p class="text-center text-slate-400 py-6">No flat sales recorded yet.</p>`;
+      return;
+    }
+    document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
       <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Phone</th><th class="p-2">Config</th><th class="p-2 text-right">Ag. Value</th><th class="p-2 text-right">Received</th><th class="p-2 text-right">Balance</th><th class="p-2">Status</th><th class="p-2">Action</th></tr>
       ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td><td class="p-2"><button onclick="deleteFlatSale(${s.row_index || ''}, '${String(s.flat_no || '').replace(/'/g, '')}')" class="bg-rose-100 text-rose-700 font-bold px-2 py-1 rounded-lg">🗑️ Delete</button></td></tr>`).join("")}
     </table>`;
