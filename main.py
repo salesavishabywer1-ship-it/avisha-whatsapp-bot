@@ -1156,11 +1156,12 @@ async def api_delete_sale(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    return await sync_lead_to_sheet({
+    res = await sync_lead_to_sheet({
         "action": "delete_sale",
         "row": body.get("row"),
         "flat_no": body.get("flat_no", ""),
     })
+    return {"status": "ok", "webhook": res}
 
 
 @app.get("/api/demands")
@@ -2366,7 +2367,7 @@ async def crm_dashboard():
     }
     document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
       <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Phone</th><th class="p-2">Config</th><th class="p-2 text-right">Ag. Value</th><th class="p-2 text-right">Received</th><th class="p-2 text-right">Balance</th><th class="p-2">Status</th><th class="p-2">Action</th></tr>
-      ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td><td class="p-2"><button onclick="deleteFlatSale(${s.row_index || ''}, '${String(s.flat_no || '').replace(/'/g, '')}')" class="bg-rose-100 text-rose-700 font-bold px-2 py-1 rounded-lg">🗑️ Delete</button></td></tr>`).join("")}
+      ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td><td class="p-2"><button type="button" onclick="deleteFlatSale(${Number(s.row_index) || 0}, '${String(s.flat_no || '').replace(/[^a-zA-Z0-9-]/g, '')}')" class="bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold px-2.5 py-1 rounded-lg cursor-pointer">🗑️ Delete</button></td></tr>`).join("")}
     </table>`;
   }
 
@@ -2383,7 +2384,7 @@ async def crm_dashboard():
     };
     if (!payload.flat_no || !payload.buyer_name) return alert("Enter Flat No & Buyer Name.");
     await fetch("/api/sales/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    document.getElementById("slFlatNo").value = ""; document.getElementById("slBuyer").value = "";
+    ["slFlatSelect", "slFlatNo", "slBuyer", "slPhone", "slConfig", "slAgVal", "slRecAmt"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
     loadSales();
   }
 
