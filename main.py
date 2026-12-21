@@ -1,4 +1,8 @@
-import os
+import requests
+from ai_assistant import answer_buyer_chat, build_followup_summary, parse_erp_message
+
+ERP_WEBHOOK_URL = os.environ.get("ERP_SHEET_WEBHOOK_URL", "")
+SUMMARY_NUMBERS = [n.strip() for n in os.environ.get("SUMMARY_TO_NUMBERS", "").split(",") if n.strip()]import os
 import re
 import json
 import asyncio
