@@ -3,3 +3,5 @@ uvicorn
 httpx
 python-dotenv
 python-multipart
+google-generativeai
+requests
