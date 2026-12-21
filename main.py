@@ -2001,7 +2001,8 @@ async def crm_dashboard():
 
       <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs">
         <h2 class="text-sm font-extrabold text-[#2B080C]">🏠 Add Flat Sale Record</h2>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+          <select id="slFlatSelect" onchange="onSaleFlatSelect()" class="border border-amber-400 bg-amber-50 rounded-xl px-2.5 py-2 font-bold"><option value="">-- Choose Flat --</option></select>
           <input id="slFlatNo" oninput="onSaleFlatAutoFill()" type="text" placeholder="Flat No (e.g. 103)" class="border rounded-xl px-2.5 py-2 font-bold" />
           <input id="slBuyer" type="text" placeholder="Buyer Name" class="border rounded-xl px-2.5 py-2" />
           <input id="slPhone" type="tel" placeholder="Mobile (10 digits)" class="border rounded-xl px-2.5 py-2" />
@@ -2337,32 +2338,10 @@ async def crm_dashboard():
     document.getElementById("slReceived").innerText = fmtINR(rec);
     document.getElementById("slBalance").innerText = fmtINR(bal);
     if (!allSales.length) {
-      document.getElementById("salesTableBox").innerHTML = `<p class="text-center text-slate-400 py-6">No flat sales recorded yet.</p>`;
-      return;
-    }
-    document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
-      <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Phone</th><th class="p-2">Config</th><th class="p-2 text-right">Ag. Value</th><th class="p-2 text-right">Received</th><th class="p-2 text-right">Balance</th><th class="p-2">Status</th></tr>
-      ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td></tr>`).join("")}
+      document.getElementById("salesTableBox").innerHTML = `<table class="w-full border-collapse text-left">
+      <tr class="bg-[#2B080C] text-[#F4E9D8]"><th class="p-2">Flat</th><th class="p-2">Buyer</th><th class="p-2">Phone</th><th class="p-2">Config</th><th class="p-2 text-right">Ag. Value</th><th class="p-2 text-right">Received</th><th class="p-2 text-right">Balance</th><th class="p-2">Status</th><th class="p-2">Action</th></tr>
+      ${allSales.map(s => `<tr class="border-b"><td class="p-2 font-bold">${s.flat_no}</td><td class="p-2">${s.buyer_name}</td><td class="p-2">${s.buyer_phone}</td><td class="p-2">${s.config}</td><td class="p-2 text-right font-semibold">${fmtINR(s.ag_value)}</td><td class="p-2 text-right text-emerald-700 font-bold">${fmtINR(s.received)}</td><td class="p-2 text-right text-rose-600 font-bold">${fmtINR(s.balance)}</td><td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-100 font-bold">${s.status}</span></td><td class="p-2"><button onclick="deleteFlatSale(${s.row_index || ''}, '${String(s.flat_no || '').replace(/'/g, '')}')" class="bg-rose-100 text-rose-700 font-bold px-2 py-1 rounded-lg">🗑️ Delete</button></td></tr>`).join("")}
     </table>`;
-  }
-
-  function onSaleFlatAutoFill() {
-    const fno = document.getElementById("slFlatNo").value.trim();
-    const flat = allInventory.find(f => String(f.flat_no).trim() === fno);
-    if (!flat) return;
-    if (flat.buyer_name) document.getElementById("slBuyer").value = flat.buyer_name;
-    if (flat.buyer_phone) document.getElementById("slPhone").value = flat.buyer_phone;
-    if (flat.config) document.getElementById("slConfig").value = flat.config;
-  }
-
-  async function deleteFlatSale(row, flatNo) {
-    if (!confirm(`Delete Flat Sale entry for Flat ${flatNo}?`)) return;
-    await fetch("/api/sales/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pwd: crmPwd, row, flat_no: flatNo })
-    });
-    loadSales();
   }
 
   async function saveFlatSale() {
@@ -2446,7 +2425,7 @@ async def crm_dashboard():
   // --- COST SHEET ---
   function populateFlatDropdowns() {
     const opts = `<option value="">-- Choose Flat --</option>` + allInventory.map(f => `<option value="${f.flat_no}">Flat ${f.flat_no} (${f.config} • ${f.carpet} sq.ft • ${f.status})</option>`).join("");
-    ["csFlatSelect", "rcFlatSelect", "ltFlatSelect"].forEach(id => {
+    ["csFlatSelect", "rcFlatSelect", "ltFlatSelect", "slFlatSelect"].forEach(id => {
       const sel = document.getElementById(id);
       const cur = sel.value; sel.innerHTML = opts; if (cur) sel.value = cur;
     });
