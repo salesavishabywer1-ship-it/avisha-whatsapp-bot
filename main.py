@@ -2458,6 +2458,49 @@ async def crm_dashboard():
       return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${catBadge}">${c.category || "Old Leads"}</span> <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${c.status || "Pending"}</span><h3 class="text-sm font-bold text-slate-900 mt-1">${c.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><button onclick="deleteCallingItem('${ph}')" class="text-rose-500 text-xs">🗑️</button></div>${c.notes ? `<p class="text-xs text-slate-600 bg-slate-50 p-2 rounded-lg">${c.notes}</p>` : ""}<div class="flex gap-2 pt-2 border-t"><a href="tel:+${ph}" onclick="openPostCallModal('${ph}','${sn}','${(c.notes || "").replace(/'/g, "")}')" class="flex-1 text-center bg-blue-600 text-white font-bold text-xs py-2 rounded-xl">📞 Call Now</a><button onclick="openPostCallModal('${ph}','${sn}','${(c.notes || "").replace(/'/g, "")}')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl">💬 WA / Log</button></div></div>`;
     }).join("") || `<div class="col-span-2 bg-white p-6 rounded-2xl text-center text-xs text-slate-400">No contacts in Calling_List.</div>`;
   }
+  let pcCurrent = { phone: "", name: "" };
+  function openPostCallModal(phone, name, notes) {
+    pcCurrent = { phone, name };
+    document.getElementById("pcName").innerText = name;
+    document.getElementById("pcPhone").innerText = "+" + phone;
+    document.getElementById("pcNotes").value = notes || "";
+    document.getElementById("pcNextDate").value = "";
+    document.getElementById("pcStatus").value = "Interested";
+    document.getElementById("postCallModal").classList.remove("hidden");
+  }
+  function closePostCallModal() { document.getElementById("postCallModal").classList.add("hidden"); }
+  async function savePostCall() {
+    const res = await fetch("/api/calling-list/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: pcCurrent.phone, status: document.getElementById("pcStatus").value, next_followup: document.getElementById("pcNextDate").value, notes: document.getElementById("pcNotes").value }) });
+    if (!res.ok) return alert("Save failed: " + res.status);
+    closePostCallModal();
+    await loadCallingList();
+  }
+  async function sendPostCallWa(type) {
+    const messages = {
+      brochure: "📄 AVISHA by WER1 Group - E-Brochure:\\n__BROCHURE_URL__",
+      details: "🏠 AVISHA by WER1 Group, Chinchwad\\n2 BHK: 619 sq.ft and 640 sq.ft\\nMahaRERA: PR1260002602876",
+      location: "📍 AVISHA site location:\\n__MAPS_URL__",
+      cp_reg: "🤝 Channel Partner Registration:\\n" + location.origin + "/cp-register"
+    };
+    const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: pcCurrent.phone, name: pcCurrent.name, message: messages[type] }) });
+    const d = await res.json().catch(() => ({}));
+    const failed = !res.ok || d.error || d.status === "error" || d.status === "failed" || d.sent === false || d.ok === false;
+    alert(failed ? "WhatsApp message not sent" + (d.error ? ": " + d.error : "") : "Message sent");
+  }
+  function clearParsedPreview() {
+    parsedBulk = [];
+    document.getElementById("bulkPasteInput").value = "";
+    document.getElementById("parsedPreview").innerHTML = "";
+    document.getElementById("parsedPreview").classList.add("hidden");
+    document.getElementById("saveParsedBtn").classList.add("hidden");
+    document.getElementById("parseStatus").innerText = "";
+  }
+  async function deleteCallingItem(phone) {
+    if (!confirm(`Delete +${phone} from Calling_List?`)) return;
+    const res = await fetch("/api/calling-list/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone }) });
+    if (!res.ok) return alert("Delete failed: " + res.status);
+    await loadCallingList();
+  }
 async function deleteAllCallingList() {
     const cat = document.getElementById("clCatFilter").value;
     const parsedPhones = (parsedBulk || []).map(p => String(p.phone || "").replace(/\D/g, "").slice(-10)).filter(Boolean);
@@ -2682,6 +2725,7 @@ async function deleteAllCallingList() {
 </script>
 </body>
 </html>"""
+    html_content = html_content.replace("__BROCHURE_URL__", BROCHURE_PDF_URL).replace("__MAPS_URL__", SITE_MAPS_URL)
     return HTMLResponse(content=html_content)
 
 
