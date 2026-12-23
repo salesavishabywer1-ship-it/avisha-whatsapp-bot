@@ -384,7 +384,7 @@ async def send_time_picker(to_phone: str, selected_date: str, lang: str = "en"):
     await send_whatsapp_list(to_phone, prompt, btn, "Time Slots", rows)
 
 
-async def send_brochure(to_phone: str, lang: str = "en"):
+async def send_brochure(to_phone: str, lang: str = "en", allow_link: bool = True):
     if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
         return False
     t = MESSAGES.get(lang, MESSAGES["en"])
@@ -426,8 +426,13 @@ async def send_brochure(to_phone: str, lang: str = "en"):
                         "filename": "Avisha_Brochure.pdf",
                     },
                 }
-                await client.post(msg_url, headers={**auth_headers, "Content-Type": "application/json"}, json=payload)
-                return True
+                doc_resp = await client.post(msg_url, headers={**auth_headers, "Content-Type": "application/json"}, json=payload)
+                if doc_resp.status_code < 400:
+                    return True
+                print("Brochure send error:", doc_resp.text)
+
+    if not allow_link:
+        return False
 
     if BROCHURE_PDF_URL:
         await send_whatsapp_text(to_phone, t["brochure_fallback"].format(url=BROCHURE_PDF_URL))
@@ -997,6 +1002,29 @@ async def api_update_calling(request: Request):
     return {"status": "ok"}
 
 
+@app.get("/brochure.pdf")
+async def brochure_file():
+    for local_name in ["Avisha_Brochure.pdf", "AVISHA_Project_Brochure.pdf"]:
+        if os.path.exists(local_name):
+            return FileResponse(local_name, media_type="application/pdf", filename="Avisha_Brochure.pdf")
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        r = await client.get(BROCHURE_PDF_URL)
+    if r.status_code != 200:
+        return PlainTextResponse("Brochure not found", status_code=404)
+    return Response(content=r.content, media_type="application/pdf")
+
+
+@app.post("/api/send-brochure")
+async def api_send_brochure_pdf(request: Request):
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    phone = normalize_in_phone(body.get("phone", ""))
+    if not await send_brochure(phone, "en", allow_link=False):
+        return JSONResponse(content={"error": "PDF not sent"}, status_code=502)
+    return {"status": "sent"}
+
+
 @app.post("/api/calling-list/delete")
 async def api_delete_calling(request: Request):
     global calling_list_cache
@@ -1006,6 +1034,9 @@ async def api_delete_calling(request: Request):
     phone = re.sub(r"\D", "", str(body.get("phone", "")))
     calling_list_cache = [c for c in calling_list_cache if re.sub(r"\D", "", str(c.get("phone", "")))[-10:] != phone[-10:]]
     await sync_lead_to_sheet({"action": "delete_calling", "phone": phone})
+    left = await fetch_calling_list_from_sheet()
+    if any(re.sub(r"\D", "", str(c.get("phone", "")))[-10:] == phone[-10:] for c in left):
+        return JSONResponse(content={"error": "Google Sheet did not delete this number"}, status_code=502)
     return {"status": "ok"}
 @app.post("/api/calling-list/delete-all")
 async def api_delete_all_calling(request: Request):
@@ -1023,6 +1054,9 @@ async def api_delete_all_calling(request: Request):
     else:
         calling_list_cache = []
     await sync_lead_to_sheet({"action": "delete_all_calling", "category": category, "phones": phones})
+    left = await fetch_calling_list_from_sheet()
+    if any(category == "ALL" or c.get("category") == category for c in left):
+        return JSONResponse(content={"error": "Google Sheet did not delete the list"}, status_code=502)
     return {"status": "ok", "category": category, "deleted_parsed": len(phones)}
 
 @app.get("/api/chats")
@@ -1782,6 +1816,7 @@ async def crm_dashboard():
       <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-2">
         <p class="text-xs font-bold text-emerald-900">Share AVISHA Details on WhatsApp (1-Click):</p>
         <div class="flex flex-wrap gap-1.5">
+          <button onclick="sendPostCallWa('chat')" class="bg-green-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg">💬 Open Chat</button>
           <button onclick="sendPostCallWa('brochure')" class="bg-emerald-600 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg">📄 Brochure PDF</button>
           <button onclick="sendPostCallWa('details')" class="bg-white border border-emerald-400 text-emerald-900 text-xs font-bold px-2.5 py-1.5 rounded-lg">🏠 Flat Details</button>
           <button onclick="sendPostCallWa('location')" class="bg-white border border-emerald-400 text-emerald-900 text-xs font-bold px-2.5 py-1.5 rounded-lg">📍 Location</button>
@@ -2460,32 +2495,63 @@ async def crm_dashboard():
   }
   let pcCurrent = { phone: "", name: "" };
   function openPostCallModal(phone, name, notes) {
-    pcCurrent = { phone, name };
+    pcCurrent = { phone, name, row: null };
     document.getElementById("pcName").innerText = name;
     document.getElementById("pcPhone").innerText = "+" + phone;
     document.getElementById("pcNotes").value = notes || "";
     document.getElementById("pcNextDate").value = "";
     document.getElementById("pcStatus").value = "Interested";
     document.getElementById("postCallModal").classList.remove("hidden");
+    loadBrochureFile().catch(() => {});
+  }
+  function openLeadLog(row) {
+    const l = allLeads.find(x => x.row === row);
+    if (!l) return;
+    openPostCallModal(String(l.phone || "").replace(/\\D/g, ""), l.name || "Lead", "");
+    pcCurrent.row = row;
   }
   function closePostCallModal() { document.getElementById("postCallModal").classList.add("hidden"); }
   async function savePostCall() {
+    if (pcCurrent.row !== null) {
+      const l = allLeads.find(x => x.row === pcCurrent.row);
+      const entry = [document.getElementById("pcStatus").value, document.getElementById("pcNextDate").value && "Follow-up: " + document.getElementById("pcNextDate").value, document.getElementById("pcNotes").value].filter(Boolean).join(" | ");
+      const notes = [l && l.notes !== "-" ? l.notes : "", entry].filter(Boolean).join(" || ");
+      const r = await fetch("/api/leads/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row: pcCurrent.row, notes }) });
+      if (!r.ok) return alert("Save failed: " + r.status);
+      closePostCallModal();
+      return loadLeads();
+    }
     const res = await fetch("/api/calling-list/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: pcCurrent.phone, status: document.getElementById("pcStatus").value, next_followup: document.getElementById("pcNextDate").value, notes: document.getElementById("pcNotes").value }) });
     if (!res.ok) return alert("Save failed: " + res.status);
     closePostCallModal();
     await loadCallingList();
   }
-  async function sendPostCallWa(type) {
+  let brochureFile = null;
+  async function loadBrochureFile() {
+    if (brochureFile) return;
+    const r = await fetch("/brochure.pdf");
+    if (r.ok) brochureFile = new File([await r.blob()], "Avisha_Brochure.pdf", { type: "application/pdf" });
+  }
+  function openMyWhatsApp(text) {
+    window.open("https://wa.me/" + pcCurrent.phone + (text ? "?text=" + encodeURIComponent(text) : ""), "_blank");
+  }
+  function sendPostCallWa(type) {
+    if (type === "chat") return openMyWhatsApp("");
+    if (type === "brochure") {
+      if (!brochureFile) return alert("Brochure is still loading. Please tap again in a few seconds.");
+      if (navigator.canShare && navigator.canShare({ files: [brochureFile] })) {
+        return navigator.share({ files: [brochureFile] }).catch(() => {});
+      }
+      const a = document.createElement("a"); a.href = URL.createObjectURL(brochureFile); a.download = brochureFile.name; a.click();
+      alert("PDF downloaded. Attach it in the WhatsApp chat.");
+      return openMyWhatsApp("");
+    }
     const messages = {
-      brochure: "📄 AVISHA by WER1 Group - E-Brochure:\\n__BROCHURE_URL__",
       details: "🏠 AVISHA by WER1 Group, Chinchwad\\n2 BHK: 619 sq.ft and 640 sq.ft\\nMahaRERA: PR1260002602876",
       location: "📍 AVISHA site location:\\n__MAPS_URL__",
       cp_reg: "🤝 Channel Partner Registration:\\n" + location.origin + "/cp-register"
     };
-    const res = await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: pcCurrent.phone, name: pcCurrent.name, message: messages[type] }) });
-    const d = await res.json().catch(() => ({}));
-    const failed = !res.ok || d.error || d.status === "error" || d.status === "failed" || d.sent === false || d.ok === false;
-    alert(failed ? "WhatsApp message not sent" + (d.error ? ": " + d.error : "") : "Message sent");
+    openMyWhatsApp(messages[type]);
   }
   function clearParsedPreview() {
     parsedBulk = [];
@@ -2498,7 +2564,7 @@ async def crm_dashboard():
   async function deleteCallingItem(phone) {
     if (!confirm(`Delete +${phone} from Calling_List?`)) return;
     const res = await fetch("/api/calling-list/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone }) });
-    if (!res.ok) return alert("Delete failed: " + res.status);
+    if (!res.ok) return alert("Delete failed: " + ((await res.json().catch(() => ({}))).error || res.status));
     await loadCallingList();
   }
 async function deleteAllCallingList() {
@@ -2518,7 +2584,7 @@ async function deleteAllCallingList() {
       clearParsedPreview();
       await loadCallingList();
       alert(parsedPhones.length ? "Parsed numbers and Calling_List deleted!" : "Calling_List deleted!");
-    }
+    } else alert("Delete failed: " + ((await res.json().catch(() => ({}))).error || res.status));
   }
   // --- INVENTORY ---
   async function loadInventory() {
@@ -2669,8 +2735,8 @@ async function deleteAllCallingList() {
     renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length], ["#6366f1", "#10b981", "#f97316"]);
     renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr+"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
   }
-  const STATUS_CLS = { "New Lead": "bg-blue-100 text-blue-800", "Connected": "bg-teal-100 text-teal-800", "Site Visit Scheduled": "bg-violet-100 text-violet-800", "Site Visit Done": "bg-cyan-100 text-cyan-800", "CNR - Call Not Received": "bg-orange-200 text-orange-900", "Booked": "bg-emerald-600 text-white", "Not Interested": "bg-slate-300 text-slate-800" };
-  const CARD_CLS = { "New Lead": "bg-blue-50 border-blue-300", "Connected": "bg-teal-50 border-teal-400", "Site Visit Scheduled": "bg-violet-50 border-violet-300", "Site Visit Done": "bg-cyan-50 border-cyan-400", "CNR - Call Not Received": "bg-orange-100 border-orange-400", "Booked": "bg-emerald-100 border-emerald-500", "Not Interested": "bg-slate-200 border-slate-400" };
+  const STATUS_CLS = { "New Lead": "bg-blue-600 text-white", "Connected": "bg-teal-600 text-white", "Site Visit Scheduled": "bg-violet-600 text-white", "Site Visit Done": "bg-amber-400 text-amber-950", "CNR - Call Not Received": "bg-orange-500 text-white", "Booked": "bg-green-600 text-white", "Not Interested": "bg-red-600 text-white" };
+  const CARD_CLS = { "New Lead": "bg-blue-50 border-blue-400", "Connected": "bg-teal-50 border-teal-500", "Site Visit Scheduled": "bg-violet-100 border-violet-500", "Site Visit Done": "bg-amber-100 border-amber-500", "CNR - Call Not Received": "bg-orange-100 border-orange-500", "Booked": "bg-green-200 border-green-600", "Not Interested": "bg-red-100 border-red-500" };
   const STATUS_EMOJI = {"New Lead": "🆕", "Connected": "✅", "CNR - Call Not Received": "📵", "Site Visit Scheduled": "📅", "Site Visit Done": "🏠", "Booked": "🔑", "Not Interested": "❌"};
   function leadOptions(list, current) {
     const all = !current || list.includes(current) ? list : [current, ...list];
@@ -2705,7 +2771,7 @@ async function deleteAllCallingList() {
       : l.temperature === "Cold"
         ? "bg-sky-100 text-sky-700"
         : "bg-amber-100 text-amber-800";
-    return `<div class="${CARD_CLS[l.status] || 'bg-white'} p-4 rounded-2xl shadow-sm border-2 space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${srcBadge}</span> <select onchange="changeLead(${l.row},'status',this.value)" class="text-[11px] font-bold px-1 py-1 rounded border ${STATUS_CLS[l.status] || 'bg-slate-100'}">${leadOptions(Object.keys(STATUS_CLS), l.status)}</select> <select onchange="changeLead(${l.row},'temperature',this.value)" class="text-[11px] font-bold px-1 py-1 rounded border ${tempCls}">${leadOptions(["Hot","Warm","Cold"], l.temperature)}</select> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+    return `<div class="${CARD_CLS[l.status] || 'bg-white'} p-4 rounded-2xl shadow-sm border-2 space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${srcBadge}</span> <select onchange="changeLead(${l.row},'status',this.value)" class="text-[11px] font-bold px-1 py-1 rounded border ${STATUS_CLS[l.status] || 'bg-slate-100'}">${leadOptions(Object.keys(STATUS_CLS), l.status)}</select> <select onchange="changeLead(${l.row},'temperature',this.value)" class="text-[11px] font-bold px-1 py-1 rounded border ${tempCls}">${leadOptions(["Hot","Warm","Cold"], l.temperature)}</select> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="openLeadLog(${l.row})" class="bg-blue-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">📝 Log</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
   }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
