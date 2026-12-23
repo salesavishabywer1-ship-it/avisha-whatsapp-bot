@@ -2474,6 +2474,7 @@ async function deleteAllCallingList() {
       clearParsedPreview();
       await loadCallingList();
       alert(parsedPhones.length ? "Parsed numbers and Calling_List deleted!" : "Calling_List deleted!");
+    }
   }
   // --- INVENTORY ---
   async function loadInventory() {
