@@ -2712,9 +2712,9 @@ async def api_submit_inquiry_lead(request: Request):
     if body.get("floor_band"):
         notes_parts.append(f"Floor: {body['floor_band']}")
     if source_bucket == "Channel_Partner":
-    notes_parts.append(f"CP: {cp_name} | Firm: {cp_firm} | Ph: {cp_phone}")
+        notes_parts.append(f"CP: {cp_name} | Firm: {cp_firm} | Ph: {cp_phone}")
     if body.get("notes"):
-    notes_parts.append(str(body["notes"]).strip())
+        notes_parts.append(str(body["notes"]).strip())
     final_notes = " | ".join(notes_parts) or "-"
 
     await sync_lead_to_sheet({
