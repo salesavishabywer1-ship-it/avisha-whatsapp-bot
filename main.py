@@ -2724,8 +2724,7 @@ async def api_submit_inquiry_lead(request: Request):
         "visit_date": body.get("visit_date", now_ist_str()),
         "lead_status": "Site Visit Done", "temperature": "Hot", "notes": final_notes,
     })
-
- clean_info_parts = []
+clean_info_parts = []
     if body.get("area"):
         clean_info_parts.append(f"Area: {body['area']}")
     if body.get("floor_band"):
