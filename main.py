@@ -2461,17 +2461,31 @@ async def crm_dashboard():
     const raw = document.getElementById("bulkPasteInput").value || "", cat = document.getElementById("bulkCategory").value;
     const existingSet = new Set([...allCalling.map(c => String(c.phone || "").replace(/\\D/g, "").slice(-10)), ...allLeads.map(l => String(l.phone || "").replace(/\\D/g, "").slice(-10))]);
     const seen = new Set(); parsedBulk = [];
-    raw.split(/\\r?\\n/).filter(l => l.trim()).forEach(line => {
-      const m = line.match(/(?:\\+?91[\\s-]?)?([6-9]\\d{9})/); if (!m || seen.has(m[1])) return;
+    const text = raw.replace(/"([^"\\t]*)"/g, (q, inner) => inner.replace(/\\r?\\n/g, " "));
+    text.split(/\\r?\\n/).filter(l => l.trim()).forEach(line => {
+      const re = /(?:\\+?91[\\s-]?)?(?<!\\d)([6-9]\\d{9})(?!\\d)/;
+      const cells = line.split("\\t").map(c => c.trim());
+      const at = cells.findIndex(c => re.test(c));
+      if (at < 0) return;
+      const m = cells[at].match(re);
+      if (seen.has(m[1])) return;
       seen.add(m[1]);
-      let name = line.replace(m[0], "").replace(/[-:,|•\\t]+/g, " ").trim();
-      if (!name || name.length < 2) name = cat === "CP Agent" ? "CP Partner" : "Old Lead";
-      parsedBulk.push({ name, phone: "91" + m[1], category: cat, isDup: existingSet.has(m[1]) });
+      let name = "", exec = "", remark = "";
+      if (cells.length > 1) {
+        const before = cells.slice(0, at).filter(c => /[^\\d\\s.]/.test(c));
+        name = before[0] || ""; exec = before[1] || "";
+        remark = cells.slice(at + 1).filter(Boolean).join(" ");
+      } else {
+        name = line.replace(m[0], "").replace(/[-:,|•]+/g, " ").trim();
+      }
+      if (name.length < 2) name = cat === "CP Agent" ? "CP Partner" : "Old Lead";
+      const notes = [exec && "Exec: " + exec, remark].filter(Boolean).join(" | ");
+      parsedBulk.push({ name, exec, remark, notes, phone: "91" + m[1], category: cat, isDup: existingSet.has(m[1]) });
     });
     const prev = document.getElementById("parsedPreview"), btn = document.getElementById("saveParsedBtn");
     document.getElementById("parseStatus").innerText = `${parsedBulk.length} numbers found`;
     if (!parsedBulk.length) { prev.classList.add("hidden"); btn.classList.add("hidden"); return; }
-    prev.innerHTML = parsedBulk.map(p => `<div class="py-1 flex justify-between"><span><strong>${p.name}</strong> (+${p.phone})</span><span class="${p.isDup ? 'text-rose-600 font-bold' : 'text-emerald-700'}">${p.isDup ? '⚠️ Already in CRM' : '✓ New'}</span></div>`).join("");
+    prev.innerHTML = parsedBulk.map(p => `<div class="py-1 flex justify-between"><span><strong>🏢 ${p.name}</strong>${p.exec ? " • 👤 " + p.exec : ""} (+${p.phone})${p.remark ? "<br><span class='text-slate-500'>" + p.remark + "</span>" : ""}</span><span class="${p.isDup ? 'text-rose-600 font-bold' : 'text-emerald-700'}">${p.isDup ? '⚠️ Already in CRM' : '✓ New'}</span></div>`).join("");
     prev.classList.remove("hidden"); btn.classList.remove("hidden");
   }
   async function saveParsedToCallingList() {
