@@ -1007,7 +1007,23 @@ async def api_delete_calling(request: Request):
     calling_list_cache = [c for c in calling_list_cache if re.sub(r"\D", "", str(c.get("phone", "")))[-10:] != phone[-10:]]
     await sync_lead_to_sheet({"action": "delete_calling", "phone": phone})
     return {"status": "ok"}
-
+@app.post("/api/calling-list/delete-all")
+async def api_delete_all_calling(request: Request):
+    global calling_list_cache
+    body = await request.json()
+    if body.get("pwd") != CRM_PASSWORD:
+        return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
+    category = str(body.get("category", "ALL")).strip()
+    phones = [re.sub(r"\D", "", str(p))[-10:] for p in (body.get("phones") or []) if re.sub(r"\D", "", str(p))]
+    if category and category != "ALL":
+        calling_list_cache = [
+            c for c in calling_list_cache
+            if c.get("category") != category and re.sub(r"\D", "", str(c.get("phone", "")))[-10:] not in phones
+        ]
+    else:
+        calling_list_cache = []
+    await sync_lead_to_sheet({"action": "delete_all_calling", "category": category, "phones": phones})
+    return {"status": "ok", "category": category, "deleted_parsed": len(phones)}
 
 @app.get("/api/chats")
 async def api_get_chats(pwd: str = Query("")):
@@ -1318,7 +1334,8 @@ async def crm_dashboard():
         <div class="bg-blue-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-blue-600"><p class="text-xs text-blue-700 font-semibold">⏳ Pending Calls</p><p id="clPending" class="text-2xl font-bold text-blue-700">0</p></div>
         <div class="bg-emerald-50 p-3.5 rounded-2xl shadow-sm border-l-4 border-emerald-600"><p class="text-xs text-emerald-700 font-semibold">✅ Called</p><p id="clCalled" class="text-2xl font-bold text-emerald-700">0</p></div>
         <div class="bg-white p-3.5 rounded-2xl shadow-sm border-l-4 border-slate-800"><p class="text-xs text-slate-500 font-semibold">📋 Total in Queue</p><p id="clTotal" class="text-2xl font-bold text-slate-900">0</p></div>
-      </div>
+      </div><button onclick="clearParsedPreview()" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs px-3 py-2 rounded-xl">✖ Clear Parse</button>
+        <button onclick="deleteAllCallingList()" class="bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs px-4 py-2 rounded-xl ml-auto">🗑️ Delete All</button>
 
       <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2440,22 +2457,24 @@ async def crm_dashboard():
       return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${catBadge}">${c.category || "Old Leads"}</span> <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${c.status || "Pending"}</span><h3 class="text-sm font-bold text-slate-900 mt-1">${c.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><button onclick="deleteCallingItem('${ph}')" class="text-rose-500 text-xs">🗑️</button></div>${c.notes ? `<p class="text-xs text-slate-600 bg-slate-50 p-2 rounded-lg">${c.notes}</p>` : ""}<div class="flex gap-2 pt-2 border-t"><a href="tel:+${ph}" onclick="openPostCallModal('${ph}','${sn}','${(c.notes || "").replace(/'/g, "")}')" class="flex-1 text-center bg-blue-600 text-white font-bold text-xs py-2 rounded-xl">📞 Call Now</a><button onclick="openPostCallModal('${ph}','${sn}','${(c.notes || "").replace(/'/g, "")}')" class="bg-emerald-600 text-white font-bold text-xs px-3 py-2 rounded-xl">💬 WA / Log</button></div></div>`;
     }).join("") || `<div class="col-span-2 bg-white p-6 rounded-2xl text-center text-xs text-slate-400">No contacts in Calling_List.</div>`;
   }
-  function openPostCallModal(phone, name, notes) { activeCallItem = { phone, name }; document.getElementById("pcName").innerText = name; document.getElementById("pcPhone").innerText = "+" + phone; document.getElementById("pcNotes").value = notes || ""; document.getElementById("postCallModal").classList.remove("hidden"); }
-  function closePostCallModal() { document.getElementById("postCallModal").classList.add("hidden"); }
-  async function sendPostCallWa(type) {
-    if (!activeCallItem) return;
-    if (type === "brochure") { await fetch("/api/chats/send_brochure", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeCallItem.phone }) }); return alert("✅ Brochure sent!"); }
-    const msgs = { details: `Hello *${activeCallItem.name}*! 🙏\\nSharing details of *AVISHA Residences by WER1 Group* (Chinchwad, Pune):\\n• 2 BHK (619 & 640 sq.ft)\\n• 2.5 BHK (805 sq.ft)\\n• 3 BHK (983 sq.ft)\\n0 Shared Walls • MahaRERA: PR1260002602876`, location: `📍 *AVISHA Site Location:*\\nBhoir Colony, Chinchwad, Pune\\nhttps://maps.google.com/?q=Avisha+Bhoir+Colony+Chinchwad+Pune`, cp_reg: `🤝 *AVISHA Channel Partner Registration:*\\nhttps://avisha-whatsapp-bot.onrender.com/cp-register` };
-    await fetch("/api/chats/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeCallItem.phone, name: activeCallItem.name, message: msgs[type] }) });
-    alert("✅ Sent!");
-  }
-  async function savePostCall() {
-    if (!activeCallItem) return;
-    await fetch("/api/calling-list/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone: activeCallItem.phone, status: document.getElementById("pcStatus").value, next_followup: document.getElementById("pcNextDate").value, notes: document.getElementById("pcNotes").value.trim() }) });
-    closePostCallModal(); await loadCallingList();
-  }
-  async function deleteCallingItem(phone) { if (!confirm("Remove +" + phone + "?")) return; await fetch("/api/calling-list/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, phone }) }); loadCallingList(); }
+async function deleteAllCallingList() {
+    const cat = document.getElementById("clCatFilter").value;
+    const parsedPhones = (parsedBulk || []).map(p => String(p.phone || "").replace(/\D/g, "").slice(-10)).filter(Boolean);
+    const label = parsedPhones.length
+      ? `ALL contacts in Calling_List + ${parsedPhones.length} parsed numbers`
+      : (cat === "ALL" ? "ALL contacts in Calling_List" : `all "${cat}" contacts in Calling_List`);
+    if (!confirm(`⚠️ Delete ${label}? This cannot be undone.`)) return;
 
+    const res = await fetch("/api/calling-list/delete-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pwd: crmPwd, category: cat, phones: parsedPhones })
+    });
+    if (res.status === 200) {
+      clearParsedPreview();
+      await loadCallingList();
+      alert(parsedPhones.length ? "Parsed numbers and Calling_List deleted!" : "Calling_List deleted!");
+  }
   // --- INVENTORY ---
   async function loadInventory() {
     if (!crmPwd) return;
@@ -2608,11 +2627,26 @@ async def crm_dashboard():
   function renderLeads() {
     const q = document.getElementById("searchInput").value.toLowerCase(), tp = document.getElementById("tempFilter").value, st = document.getElementById("statusFilter").value, rq = document.getElementById("reqFilter").value, sr = document.getElementById("sourceFilter").value;
     const filtered = allLeads.filter(l => ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q)) && (tp === "ALL" || l.temperature === tp) && (st === "ALL" || l.status === st) && (rq === "ALL" || (l.requirement || "").includes(rq)) && (sr === "ALL" || (l.source || "").toLowerCase().includes(sr.toLowerCase())));
-    document.getElementById("leadsList").innerHTML = filtered.map(l => {
-      const ph = (l.phone || "").replace(/\\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
-      const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
-      return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${l.source} • ${l.status}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
-    }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
+  document.getElementById("leadsList").innerHTML = filtered.map(l => {
+    const ph = (l.phone || "").replace(/\D/g, ""), sn = (l.name || "Lead").replace(/'/g, "");
+    const isDup = String(l.notes || "").includes("DUPLICATE LEAD");
+    const srcLower = String(l.source || "").toLowerCase();
+    const srcBadge = srcLower.includes("cp")
+      ? "🤝 CP"
+      : srcLower.includes("ref")
+        ? "👥 Reference"
+        : srcLower.includes("insta")
+          ? "📸 Instagram"
+          : srcLower.includes("whatsapp")
+            ? "💬 WhatsApp"
+            : "🚶 Walk-in";
+    const tempCls = l.temperature === "Hot"
+      ? "bg-rose-100 text-rose-700"
+      : l.temperature === "Cold"
+        ? "bg-sky-100 text-sky-700"
+        : "bg-amber-100 text-amber-800";
+    return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${srcBadge} • ${l.status}</span> <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${tempCls}">${l.temperature || "Warm"}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+  }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
   function openAddModal() { document.getElementById("addModal").classList.remove("hidden"); }
@@ -2691,14 +2725,21 @@ async def api_submit_inquiry_lead(request: Request):
         "lead_status": "Site Visit Done", "temperature": "Hot", "notes": final_notes,
     })
 
-    # Log inquiry into WhatsApp CRM Chat Inbox & Chats sheet so it appears in CRM Chat tab
-    inbox_summary = (
-        f"📋 Form Inquiry ({source_label})\n"
-        f"🏠 {body.get('requirement', '2 BHK')} | Budget: {body.get('budget', '-')}"
-        + (f"\n📝 {final_notes}" if final_notes != "-" else "")
-    )
-    log_chat_message(cust_phone, cust_name, "customer", inbox_summary)
+  clean_info_parts = []
+  if body.get("area"):
+      clean_info_parts.append(f"Area: {body['area']}")
+  if body.get("floor_band"):
+      clean_info_parts.append(f"Floor: {body['floor_band']}")
+  if body.get("notes"):
+      clean_info_parts.append(f"Notes: {str(body['notes']).strip()}")
+  clean_info_text = " | ".join(clean_info_parts)
 
+  inbox_summary = (
+      f"📋 Form Inquiry\n"
+      f"🏠 {body.get('requirement', '2 BHK')} | Budget: {body.get('budget', '-')}"
+      + (f"\n📝 {clean_info_text}" if clean_info_text else "")
+  )
+  log_chat_message(cust_phone, cust_name, "customer", inbox_summary)
     # Send confirmation + brochure to customer on WhatsApp (if Cloud API configured)
     welcome_msg = (
         f"Thank you for visiting *AVISHA by WER1 Group*, *{cust_name}*! 🙏\n\n"
