@@ -728,7 +728,7 @@ async def process_bot_conversation(phone: str, name: str, text: str, button_id: 
         await sync_lead_to_sheet({
             "action": "upsert", "name": session.get("name", name), "phone": phone,
             "requirement": session.get("req", "-"), "budget": session.get("budget", "-"),
-            "lead_status": "Contacted", "temperature": "Hot", "notes": f"Requested Callback ({lang.upper()})",
+            "lead_status": "Connected", "temperature": "Hot", "notes": f"Requested Callback ({lang.upper()})",
         })
         await send_whatsapp_text(phone, t["confirmed_call"])
         return
@@ -1155,11 +1155,12 @@ async def api_update_lead(request: Request):
     body = await request.json()
     if body.get("pwd") != CRM_PASSWORD:
         return JSONResponse(content={"error": "Unauthorized"}, status_code=401)
-    return await sync_lead_to_sheet({
+    payload = {
         "action": "update_status", "row": body.get("row"), "lead_status": body.get("status"),
         "temperature": body.get("temperature"), "budget": body.get("budget"),
         "visit_date": body.get("visit_date"), "notes": body.get("notes"),
-    })
+    }
+    return await sync_lead_to_sheet({k: v for k, v in payload.items() if v is not None})
 
 
 @app.post("/api/leads/delete")
@@ -1320,9 +1321,9 @@ async def crm_dashboard():
       <div class="bg-white p-3.5 rounded-2xl shadow-sm mb-4 flex flex-wrap gap-2">
         <input id="searchInput" oninput="renderLeads()" type="text" placeholder="Search name or phone..." class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm flex-1 min-w-[180px]" />
         <select id="tempFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Temp</option><option value="Hot">🔥 Hot</option><option value="Warm">🌤️ Warm</option><option value="Cold">❄️ Cold</option></select>
-        <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Status</option><option value="New Lead">New Lead</option><option value="Contacted">Contacted</option><option value="Site Visit Scheduled">Site Visit Scheduled</option><option value="Site Visit Done">Site Visit Done</option><option value="Booked">Booked</option><option value="Not Interested">Not Interested</option></select>
+        <select id="statusFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All Status</option><option value="New Lead">🆕 New Lead</option><option value="Connected">✅ Connected</option><option value="Site Visit Scheduled">📅 Site Visit Scheduled</option><option value="Site Visit Done">🏠 Site Visit Done</option><option value="CNR - Call Not Received">📵 CNR - Call Not Received</option><option value="Booked">🔑 Booked</option><option value="Not Interested">❌ Not Interested</option></select>
         <select id="reqFilter" onchange="renderLeads()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-sm"><option value="ALL">All BHK</option><option value="2 BHK">2 BHK</option><option value="2.5 BHK">2.5 BHK</option><option value="3 BHK">3 BHK</option></select>
-        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="walk">🚶 Walk-in</option><option value="facebook">📘 Facebook</option><option value="instagram">📸 Instagram</option><option value="whatsapp">💬 WhatsApp Bot</option><option value="cp">🤝 CP</option></select>
+        <select id="sourceFilter" onchange="renderLeads()" class="border border-amber-400 bg-amber-50 rounded-xl px-3 py-1.5 text-sm font-semibold"><option value="ALL">All Sources</option><option value="walk">🚶 Walk-in</option><option value="facebook">📘 Facebook</option><option value="instagram">📸 Instagram</option><option value="whatsapp">💬 WhatsApp Bot</option><option value="cp">🤝 CP</option><option value="reference">👥 Reference</option><option value="family">👨‍👩‍👧 Family</option></select>
         <button onclick="exportLeadsCSV()" class="bg-sky-600 text-white font-semibold text-xs px-3 py-1.5 rounded-xl">⬇️ Export CSV</button>
       </div>
       <div id="leadsList" class="grid grid-cols-1 md:grid-cols-2 gap-3.5"></div>
@@ -1394,7 +1395,7 @@ async def crm_dashboard():
           <button onclick="setInvFilter('983')" class="inv-f-btn bg-slate-100 text-slate-800 text-xs font-bold px-3 py-1.5 rounded-xl">3 BHK (983)</button>
         </div>
         <select id="invStatusFilter" onchange="renderInventory()" class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-semibold">
-          <option value="ALL">All Status</option><option value="Available">Available</option><option value="Hold">Hold</option><option value="Booked">Booked</option>
+          <option value="ALL">All Status</option><option value="Available">Available</option><option value="Hold">Hold</option><option value="Booked">🔑 Booked</option>
         </select>
       </div>
       <div id="inventoryList" class="space-y-4"></div>
@@ -1811,7 +1812,7 @@ async def crm_dashboard():
       </div>
       <div class="grid grid-cols-2 gap-2">
         <select id="mTemp" class="border rounded-xl px-3 py-2"><option value="Hot">🔥 Hot</option><option value="Warm" selected>🌤️ Warm</option><option value="Cold">❄️ Cold</option></select>
-        <select id="mSource" class="border rounded-xl px-3 py-2"><option value="Site Walk-in">Site Walk-in</option><option value="Phone Call">Phone Call</option><option value="Channel Partner">Channel Partner</option></select>
+        <select id="mSource" class="border rounded-xl px-3 py-2"><option value="Site Walk-in">Site Walk-in</option><option value="Phone Call">Phone Call</option><option value="Channel Partner">Channel Partner</option><option value="Reference">Reference</option><option value="Family">Family</option></select>
       </div>
       <input id="mVisit" type="text" placeholder="Visit Date" class="w-full border rounded-xl px-3 py-2" />
       <input id="mNotes" type="text" placeholder="Notes" class="w-full border rounded-xl px-3 py-2" />
@@ -1970,7 +1971,7 @@ async def crm_dashboard():
   }
 
   function normalizeLead(l) {
-    return { ...l, row: l.row_index || l.row || l.id, status: l.lead_status || l.status || "New Lead", temperature: l.temperature || "Warm", budget: (l.budget && l.budget !== "0") ? l.budget : "-", source: l.campaign || l.platform || l.source || "Direct" };
+    return { ...l, row: l.row_index || l.row || l.id, status: (l.lead_status || l.status || "New Lead").replace(/^Contacted$/, "Connected"), temperature: l.temperature || "Warm", budget: (l.budget && l.budget !== "0") ? l.budget : "-", source: l.campaign || l.platform || l.source || "Direct" };
   }
 
   async function verifyAndStart(pwd) {
@@ -2625,6 +2626,19 @@ async function deleteAllCallingList() {
     renderDonut("bhkChart", ["2 BHK", "2.5 BHK", "3 BHK"], [allLeads.filter(l => (l.requirement || "").includes("2 BHK") && !(l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("2.5")).length, allLeads.filter(l => (l.requirement || "").includes("3 BHK")).length], ["#6366f1", "#10b981", "#f97316"]);
     renderDonut("budgetChart", ["70L-80L", "80L-1Cr", "1Cr+"], [allLeads.filter(l => (l.budget || "").includes("70")).length, allLeads.filter(l => (l.budget || "").includes("80L")).length, allLeads.filter(l => (l.budget || "").includes("1.20")).length], ["#14b8a6", "#8b5cf6", "#ec4899"]);
   }
+  const STATUS_CLS = { "New Lead": "bg-blue-100 text-blue-800", "Connected": "bg-teal-100 text-teal-800", "Site Visit Scheduled": "bg-violet-100 text-violet-800", "Site Visit Done": "bg-cyan-100 text-cyan-800", "CNR - Call Not Received": "bg-orange-200 text-orange-900", "Booked": "bg-emerald-600 text-white", "Not Interested": "bg-slate-300 text-slate-800" };
+  const CARD_CLS = { "New Lead": "bg-blue-50 border-blue-300", "Connected": "bg-teal-50 border-teal-400", "Site Visit Scheduled": "bg-violet-50 border-violet-300", "Site Visit Done": "bg-cyan-50 border-cyan-400", "CNR - Call Not Received": "bg-orange-100 border-orange-400", "Booked": "bg-emerald-100 border-emerald-500", "Not Interested": "bg-slate-200 border-slate-400" };
+  const STATUS_EMOJI = {"New Lead": "🆕", "Connected": "✅", "CNR - Call Not Received": "📵", "Site Visit Scheduled": "📅", "Site Visit Done": "🏠", "Booked": "🔑", "Not Interested": "❌"};
+  function leadOptions(list, current) {
+    const all = !current || list.includes(current) ? list : [current, ...list];
+    return all.map(o => `<option value="${o}" class="bg-white text-slate-900" ${o === current ? "selected" : ""}>${STATUS_EMOJI[o] ? STATUS_EMOJI[o] + " " : ""}${o}</option>`).join("");
+  }
+  async function changeLead(row, field, value) {
+    const res = await fetch("/api/leads/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, [field]: value }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.error || d.status === "error") alert("Save zala nahi: " + (d.error || d.message || res.status));
+    loadLeads();
+  }
   function renderLeads() {
     const q = document.getElementById("searchInput").value.toLowerCase(), tp = document.getElementById("tempFilter").value, st = document.getElementById("statusFilter").value, rq = document.getElementById("reqFilter").value, sr = document.getElementById("sourceFilter").value;
     const filtered = allLeads.filter(l => ((l.name || "").toLowerCase().includes(q) || (l.phone || "").includes(q)) && (tp === "ALL" || l.temperature === tp) && (st === "ALL" || l.status === st) && (rq === "ALL" || (l.requirement || "").includes(rq)) && (sr === "ALL" || (l.source || "").toLowerCase().includes(sr.toLowerCase())));
@@ -2634,6 +2648,8 @@ async function deleteAllCallingList() {
     const srcLower = String(l.source || "").toLowerCase();
     const srcBadge = srcLower.includes("cp")
       ? "🤝 CP"
+      : srcLower.includes("family")
+        ? "👨‍👩‍👧 Family"
       : srcLower.includes("ref")
         ? "👥 Reference"
         : srcLower.includes("insta")
@@ -2646,7 +2662,7 @@ async function deleteAllCallingList() {
       : l.temperature === "Cold"
         ? "bg-sky-100 text-sky-700"
         : "bg-amber-100 text-amber-800";
-    return `<div class="bg-white p-4 rounded-2xl shadow-sm border space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${srcBadge} • ${l.status}</span> <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded ${tempCls}">${l.temperature || "Warm"}</span> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
+    return `<div class="${CARD_CLS[l.status] || 'bg-white'} p-4 rounded-2xl shadow-sm border-2 space-y-2"><div class="flex justify-between"><div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100">${srcBadge}</span> <select onchange="changeLead(${l.row},'status',this.value)" class="text-[11px] font-bold px-1 py-1 rounded border ${STATUS_CLS[l.status] || 'bg-slate-100'}">${leadOptions(Object.keys(STATUS_CLS), l.status)}</select> <select onchange="changeLead(${l.row},'temperature',this.value)" class="text-[11px] font-bold px-1 py-1 rounded border ${tempCls}">${leadOptions(["Hot","Warm","Cold"], l.temperature)}</select> ${isDup ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-600 text-white">⚠️ 60-Day Dup</span>` : ""}<h3 class="font-bold text-slate-900 mt-1">${l.name}</h3><p class="text-xs text-slate-500">+${ph}</p></div><span class="text-xs font-bold text-indigo-700">${l.requirement || "-"}</span></div><p class="text-xs text-slate-600">${l.notes || "-"}</p><div class="flex gap-1.5 pt-2 border-t"><a href="tel:+${ph}" class="bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">Call</a><button onclick="openLeadChat('${ph}','${sn}')" class="bg-emerald-600 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg">💬 Chat</button><button onclick="deleteLead(${l.row},'${ph}','${sn}')" class="bg-rose-100 text-rose-700 text-xs px-2.5 py-1.5 rounded-lg">🗑️</button></div></div>`;
   }).join("") || `<div class="col-span-2 text-center py-8 text-slate-400">No leads found.</div>`;
   }
   async function deleteLead(row, phone, name) { if (!confirm(`Delete ${name}?`)) return; await fetch("/api/leads/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pwd: crmPwd, row, phone }) }); loadLeads(); }
@@ -2843,7 +2859,8 @@ async def customer_inquiry_form():
             <option value="Facebook Ad">Facebook Ad</option>
             <option value="Instagram Ad">Instagram Ad</option>
             <option value="WhatsApp">WhatsApp</option>
-            <option value="Friend / Family Referral">Friend / Family Referral</option>
+            <option value="Reference">Reference</option>
+            <option value="Family">Family</option>
             <option value="Channel Partner (CP)">Channel Partner (CP)</option>
           </select>
         </div>
