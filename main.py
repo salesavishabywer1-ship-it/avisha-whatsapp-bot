@@ -2725,15 +2725,14 @@ async def api_submit_inquiry_lead(request: Request):
         "lead_status": "Site Visit Done", "temperature": "Hot", "notes": final_notes,
     })
 
-  clean_info_parts = []
-  if body.get("area"):
-      clean_info_parts.append(f"Area: {body['area']}")
-  if body.get("floor_band"):
-      clean_info_parts.append(f"Floor: {body['floor_band']}")
-  if body.get("notes"):
-      clean_info_parts.append(f"Notes: {str(body['notes']).strip()}")
-  clean_info_text = " | ".join(clean_info_parts)
-
+ clean_info_parts = []
+    if body.get("area"):
+        clean_info_parts.append(f"Area: {body['area']}")
+    if body.get("floor_band"):
+        clean_info_parts.append(f"Floor: {body['floor_band']}")
+    if body.get("notes"):
+        clean_info_parts.append(f"Notes: {str(body['notes']).strip()}")
+    clean_info_text = " | ".join(clean_info_parts)
   inbox_summary = (
       f"📋 Form Inquiry\n"
       f"🏠 {body.get('requirement', '2 BHK')} | Budget: {body.get('budget', '-')}"
